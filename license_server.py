@@ -6,12 +6,6 @@ Then:  open http://localhost:5050/admin
 
 Admin password: set the WA_ADMIN_PASSWORD env var, or change ADMIN_PASSWORD below.
 Do NOT keep the default in production.
-
-Expose to the internet with Cloudflare Tunnel (free):
-    cloudflared tunnel --url http://localhost:5050
-Paste the printed https://….trycloudflare.com URL into app.py's LICENSE_SERVER_URL.
-
-Storage: licenses.json next to this file. No database.
 """
 
 from flask import Flask, request, jsonify, render_template_string
@@ -42,8 +36,13 @@ def _save(data):
     os.replace(tmp, DB)              # atomic — a crash can't leave a half-written file
 
 # ── API used by app.py ───────────────────────────────────────────────────────
-@app.route("/checkin", methods=["POST"])
+# We added GET here so UptimeRobot can ping it without throwing a 404 error.
+@app.route("/checkin", methods=["GET", "POST"])
 def checkin():
+    # If UptimeRobot pings it via a web browser (GET), just say "I'm awake!"
+    if request.method == "GET":
+        return jsonify({"status": "awake", "allowed": True})
+
     """Client calls this on launch and every LICENSE_RECHECK_SECONDS.
     Body: {device_id, hostname, version}. Returns {allowed: true/false}."""
     body = request.get_json(silent=True) or {}
@@ -159,8 +158,6 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>WebAnsw
 
 @app.route("/admin", methods=["GET", "POST"])
 def admin():
-    # Password now travels via POST (login form) or the query string (?p=… used
-    # only to carry it between block/unblock actions — not on the login form).
     pw = (request.form.get("p") or request.args.get("p", "")).strip()
     authed = (pw == ADMIN_PASSWORD)
     wrong = bool(pw) and not authed
@@ -190,5 +187,5 @@ def admin():
 if __name__ == "__main__":
     print(f"🛡  License server on http://localhost:{PORT}")
     print(f"    Admin page:  http://localhost:{PORT}/admin")
-    print("    Expose to the internet with:  cloudflared tunnel --url http://localhost:5050")
-    app.run(host="0.0.0.0", port=PORT, debug=False)
+    # Render assigns its own PORT environment variable. This handles both.
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", PORT)), debug=False)

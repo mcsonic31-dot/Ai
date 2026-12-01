@@ -8,7 +8,7 @@ Admin password: set the WA_ADMIN_PASSWORD env var, or change ADMIN_PASSWORD belo
 Do NOT keep the default in production.
 """
 
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, jsonify, render_template_string, send_from_directory
 import json
 import os
 import time
@@ -35,8 +35,12 @@ def _save(data):
         json.dump(data, f, indent=2)
     os.replace(tmp, DB)              # atomic — a crash can't leave a half-written file
 
+# ── Serve the Icon ───────────────────────────────────────────────────────────
+@app.route("/icon.png")
+def app_icon():
+    return send_from_directory(os.path.dirname(os.path.abspath(__file__)), "icon.png", mimetype="image/png")
+
 # ── API used by app.py ───────────────────────────────────────────────────────
-# We added GET here so UptimeRobot can ping it without throwing a 404 error.
 @app.route("/checkin", methods=["GET", "POST"])
 def checkin():
     # If UptimeRobot pings it via a web browser (GET), just say "I'm awake!"
@@ -93,7 +97,9 @@ def _last_seen_str(ts):
         return "—"
 
 # ── Admin UI (simple HTML, no login page — just a password field) ────────────
-ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8"><title>WebAnswer admin</title>
+ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
+<title>WebAnswer admin</title>
+<link rel="icon" type="image/png" href="/icon.png">
 <style>
  body{font-family:system-ui,Segoe UI,sans-serif;background:#0d0f18;color:#dde1f5;margin:0;padding:30px}
  h1{font-size:1.3rem;margin:0 0 16px}

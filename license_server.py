@@ -796,7 +796,61 @@ def admin_set_user_rank():
                     "updated_at": now})
 
 
-@app.route("/rank/self.json", methods=["POST"])
+SELF_RANK_HTML = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Surface · Choose Your Rank</title>
+<style>
+:root{color-scheme:dark;--bg:#080a12;--panel:#111522;--border:#242b3e;--text:#edf0ff;--muted:#929bb5;--accent:#7567f8;--good:#38c995;--bad:#ff727e}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:28px 16px;display:grid;place-items:center;background:radial-gradient(ellipse at 20% 0%,#1b1b3a 0,transparent 46%),var(--bg);color:var(--text);font:15px/1.5 Inter,Segoe UI,system-ui,sans-serif}
+.card{width:min(100%,520px);padding:28px;border:1px solid var(--border);border-radius:20px;background:rgba(17,21,34,.96);box-shadow:0 24px 80px #0008}
+.brand{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#aaa4ff;font-weight:750}.title{margin:9px 0 4px;font-size:27px;letter-spacing:-.03em}.sub{margin:0 0 24px;color:var(--muted);font-size:13px}
+label{display:block;font-size:12px;font-weight:700;color:#c5cbe0;margin:16px 0 7px}input,select{width:100%;padding:12px 13px;border-radius:10px;border:1px solid var(--border);background:#090d18;color:var(--text);font:inherit;outline:none}input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px #7567f828}
+.hint{font-size:12px;line-height:1.55;color:var(--muted);margin:8px 0 16px}.hint code{color:#d5d1ff;overflow-wrap:anywhere}.buttons{display:flex;gap:10px;margin-top:18px}.buttons button{flex:1;border:0;border-radius:10px;padding:12px 14px;font:inherit;font-weight:750;cursor:pointer}.check{background:#272e43;color:#e6e9fb}.save{background:linear-gradient(135deg,#786cff,#574be0);color:#fff}.buttons button:disabled{opacity:.55;cursor:wait}.status{min-height:22px;margin:16px 0 0;font-size:13px;color:var(--muted);overflow-wrap:anywhere}.status.good{color:var(--good)}.status.bad{color:var(--bad)}.security{border-top:1px solid var(--border);padding-top:16px;margin-top:20px;color:#808aa5;font-size:11px;line-height:1.6}
+</style></head><body><main class="card"><div class="brand">Surface License Server</div><h1 class="title">Choose your rank</h1><p class="sub">Select the rank for your own registered Surface device.</p>
+<label for="session-token">This device's Surface session token</label><input id="session-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste chat_token from config.json">
+<p class="hint">On Windows, open <code>%APPDATA%\WebAnswer\config.json</code> and copy the value of <code>chat_token</code>. Keep this token private. It grants access to this device's session.</p>
+<label for="rank">Your rank</label><select id="rank"><option value="user">User</option><option value="admin">Admin</option><option value="codev">Co-dev</option><option value="owner">Owner</option></select>
+<div class="buttons"><button class="check" id="check" type="button" onclick="checkRank()">Check current rank</button><button class="save" id="save" type="button" onclick="saveRank()">Save my rank</button></div>
+<p class="status" id="status" role="status" aria-live="polite"></p>
+<div class="security">Rank changes apply only to the device authenticated by this session token. Anyone may choose any rank for their own device. Owner rank grants full Surface privileges. Do not share your session token.</div>
+</main><script>
+const tokenEl=document.getElementById('session-token'),rankEl=document.getElementById('rank'),statusEl=document.getElementById('status'),checkBtn=document.getElementById('check'),saveBtn=document.getElementById('save');
+function setStatus(text,kind){statusEl.textContent=text;statusEl.className='status '+(kind||'');}
+async function callRank(method,rank){const token=tokenEl.value.trim();if(token.length<24){throw new Error('Paste the chat_token value from this PC’s config.json first.');}const headers={'X-Chat-Token':token};const opts={method,headers};if(method==='POST'){headers['Content-Type']='application/json';opts.body=JSON.stringify({rank});}const response=await fetch('/rank/self.json',opts);const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||`Request failed (HTTP ${response.status}).`);return data;}
+async function checkRank(){checkBtn.disabled=true;setStatus('Checking your Surface session…');try{const d=await callRank('GET');const role=String(d.rank||d.role||'user').toLowerCase();if(['user','admin','codev','owner'].includes(role))rankEl.value=role;setStatus('Your current rank is '+(role==='codev'?'Co-dev':role.charAt(0).toUpperCase()+role.slice(1))+'.','good');}catch(e){setStatus(e.message||'Could not check the session.','bad');}finally{checkBtn.disabled=false;}}
+async function saveRank(){saveBtn.disabled=true;checkBtn.disabled=true;setStatus('Saving your rank…');try{const d=await callRank('POST',rankEl.value);const role=String(d.rank||d.role||rankEl.value).toLowerCase();setStatus('Saved. This device is now '+(role==='codev'?'Co-dev':role.charAt(0).toUpperCase()+role.slice(1))+'. Reopen Surface or refresh its account status to apply access changes.','good');}catch(e){setStatus(e.message||'Could not save your rank.','bad');}finally{saveBtn.disabled=false;checkBtn.disabled=false;}}
+</script></body></html>"""
+
+
+def _find_device_by_session_token(devices, token):
+    """Resolve a device from its high-entropy per-device chat/session token.
+
+    The token is a bearer credential. Only an exact, unique match is accepted;
+    a device ID by itself is never sufficient to change a rank.
+    """
+    supplied = str(token or "").strip()
+    if not (24 <= len(supplied) <= 200) or not isinstance(devices, dict):
+        return None
+    matches = []
+    supplied_bytes = supplied.encode("utf-8")
+    for key, record in devices.items():
+        if not isinstance(record, dict):
+            continue
+        saved = str(record.get("chat_token") or "")
+        if saved and hmac.compare_digest(supplied_bytes, saved.encode("utf-8")):
+            matches.append(str(key))
+            if len(matches) > 1:
+                return None
+    return matches[0] if len(matches) == 1 else None
+
+
+@app.route("/rank", methods=["GET"])
+def self_rank_web_page():
+    """A small hosted web page so users can choose their own device rank."""
+    return render_template_string(SELF_RANK_HTML)
+
+
+@app.route("/rank/self.json", methods=["GET", "POST"])
 def set_own_rank():
     """Allow any authenticated, unblocked device to choose its own Surface rank.
 
@@ -806,25 +860,55 @@ def set_own_rank():
     """
     did = str(request.headers.get("X-Device-ID", "")).strip()
     token = str(request.headers.get("X-Chat-Token", "")).strip()
-    if not did or len(did) > 64 or not token:
-        return jsonify({"error": "A valid Surface device session is required."}), 401
+    if not token:
+        return jsonify({"error": "Enter the Surface session token from this PC's config.json file."}), 401
+    if len(token) > 200:
+        return jsonify({"error": "Invalid Surface session token."}), 401
+
     body = request.get_json(silent=True) or {}
-    if not isinstance(body, dict):
-        return jsonify({"error": "A JSON object is required."}), 400
-    new_role = str(body.get("rank") or body.get("role") or "").strip().lower()
-    if new_role not in VALID_ROLES:
-        return jsonify({"error": "Choose User, Admin, Co-dev, or Owner."}), 400
+    if request.method == "POST":
+        if not isinstance(body, dict):
+            return jsonify({"error": "A JSON object is required."}), 400
+        new_role = str(body.get("rank") or body.get("role") or "").strip().lower()
+        if new_role not in VALID_ROLES:
+            return jsonify({"error": "Choose User, Admin, Co-dev, or Owner."}), 400
+    else:
+        new_role = ""
 
     with _DB_LOCK:
         data = _load()
-        device = data.get("devices", {}).get(did)
+        devices = data.get("devices", {})
+        # The Surface desktop client sends both headers. The hosted web page
+        # sends only the secret session token and the server resolves its device.
+        if did:
+            if len(did) > 64:
+                return jsonify({"error": "Invalid Surface device ID."}), 400
+            canonical_id = _resolve_device_key(devices, did)
+            if not canonical_id:
+                return jsonify({"error": "This device is not registered with Surface."}), 404
+        else:
+            canonical_id = _find_device_by_session_token(devices, token)
+            if not canonical_id:
+                return jsonify({"error": "That session token was not found. Copy the chat_token value from this PC's config.json and try again."}), 401
+
+        device = devices.get(canonical_id)
         if not isinstance(device, dict):
             return jsonify({"error": "This device is not registered with Surface."}), 404
         saved_token = str(device.get("chat_token", ""))
         if not saved_token or not hmac.compare_digest(token.encode("utf-8"), saved_token.encode("utf-8")):
-            return jsonify({"error": "Invalid Surface session. Restart Surface and try again."}), 401
+            return jsonify({"error": "Invalid Surface session token. Use the token from the same PC."}), 401
         if device.get("blocked", False):
             return jsonify({"error": "This device is blocked and cannot change its rank."}), 403
+
+        if request.method == "GET":
+            return jsonify({
+                "ok": True,
+                "device_id": canonical_id,
+                "rank": str(device.get("role") or device.get("rank") or "user").lower(),
+                "role": str(device.get("role") or device.get("rank") or "user").lower(),
+                "subscription_plan": str(device.get("subscription_plan") or device.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN),
+            })
+
         now = time.time()
         _record_device_ip(device, _request_client_ip(), now)
         current_agent = str(request.headers.get("User-Agent", "") or "")[:256]
@@ -833,12 +917,12 @@ def set_own_rank():
         device["role"] = new_role
         device["rank"] = new_role
         device["rank_updated_at"] = now
-        device["rank_updated_by"] = did
+        device["rank_updated_by"] = canonical_id
         plan = str(device.get("subscription_plan") or device.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN).strip().lower()
         device["subscription_status"] = "active" if plan in VALID_SUBSCRIPTION_PLANS or new_role in {"owner", "codev"} else "inactive"
         _save(data)
 
-    return jsonify({"ok": True, "device_id": did, "rank": new_role, "role": new_role,
+    return jsonify({"ok": True, "device_id": canonical_id, "rank": new_role, "role": new_role,
                     "self_rank_enabled": True,
                     "subscription_status": device["subscription_status"], "updated_at": now})
 
@@ -1086,6 +1170,7 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
     <div class="topbar">
       <h1>Surface Dashboard</h1>
       <div class="actions">
+        <a href="/rank">Choose my rank</a>
         <a href="/admin?p={{ password }}">↻ Refresh</a>
         <a href="/admin">Log out</a>
       </div>

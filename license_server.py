@@ -1095,20 +1095,7 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
  .err{color:#f87171;font-size:.85rem;margin-top:10px}
  .btn-login{background:#5b5ef4;color:#fff;border:none;padding:12px;border-radius:8px;width:100%;font-size:1rem;cursor:pointer;font-weight:600}
 
- .rank-panel{width:100%;max-width:540px;margin:28px auto 22px;background:#12141f;border:1px solid #292e43;border-radius:16px;padding:22px;box-sizing:border-box;box-shadow:0 16px 48px #0005}
- .rank-panel h2{margin:0 0 5px;color:#fff;font-size:1.15rem}
- .rank-panel .rank-sub{margin:0 0 16px;color:#8f98b2;font-size:.82rem;line-height:1.5}
- .rank-panel label{display:block;color:#b9c0d5;font-size:.78rem;font-weight:650;margin:12px 0 6px}
- .rank-panel input,.rank-panel select{width:100%;box-sizing:border-box;background:#0b0e18;color:#fff;border:1px solid #30364d;border-radius:8px;padding:11px 12px;font-size:.9rem;outline:none}
- .rank-panel input:focus,.rank-panel select:focus{border-color:#7167ee;box-shadow:0 0 0 3px #7167ee22}
- .rank-buttons{display:flex;gap:9px;margin-top:13px}
- .rank-buttons button{flex:1;border:0;border-radius:8px;padding:10px 12px;font-weight:700;cursor:pointer}
- .rank-check{background:#282f45;color:#e5e9fa}
- .rank-save{background:#5b5ef4;color:#fff}
- .rank-buttons button:disabled{opacity:.55;cursor:wait}
- .rank-status{min-height:20px;margin:12px 0 0;font-size:.8rem;color:#8f98b2;overflow-wrap:anywhere}
- .rank-status.good{color:#38c995}.rank-status.bad{color:#ff727e}
- .rank-hint{margin:8px 0 0;color:#78829d;font-size:.72rem;line-height:1.5}
+ .rank-hint{margin:8px 0 14px;color:#9aa3bc;font-size:.78rem;line-height:1.5}
  
  .topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
  .topbar .actions a{color:#7a7f9a;text-decoration:none;font-size:.9rem;margin-left:20px;transition:color .15s}
@@ -1121,65 +1108,15 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
  .role-user{background:rgba(56,189,248,0.15);color:#38bdf8;border:1px solid rgba(56,189,248,0.3)}
  
  select.role-select{background:#0d0f18;color:#fff;border:1px solid #1e2130;padding:6px 10px;border-radius:6px;font-size:.8rem;cursor:pointer;margin-right:8px}
+ .device-rank-editor{display:flex;flex-direction:column;gap:8px;min-width:130px}
+ .device-rank-form{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0}
+ .rank-save-inline{background:#5145cd;color:#fff;white-space:nowrap}
+ .admin-notice{padding:11px 14px;margin:0 0 18px;border-radius:9px;background:#102c25;border:1px solid #1e5948;color:#8ce4c2;font-size:.88rem}
+ .admin-notice.error{background:#351b22;border-color:#713443;color:#ffabb6}
 </style>
 <script>
-  // Self-service rank selector lives on this main /admin page. The session
-  // token is sent only in a request header and is never placed in the URL.
-  function setSelfRankStatus(message, kind) {
-    const status = document.getElementById("self-rank-status");
-    status.textContent = message;
-    status.className = "rank-status " + (kind || "");
-  }
-  async function callSelfRank(method, selectedRank) {
-    const token = document.getElementById("self-rank-token").value.trim();
-    if (token.length < 24) throw new Error("Paste the chat_token value from this PC's config.json first.");
-    const headers = {"X-Chat-Token": token};
-    const options = {method, headers};
-    if (method === "POST") {
-      headers["Content-Type"] = "application/json";
-      options.body = JSON.stringify({rank: selectedRank});
-    }
-    const response = await fetch("/rank/self.json", options);
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
-    return data;
-  }
-  async function checkSelfRank() {
-    const checkButton = document.getElementById("self-rank-check");
-    checkButton.disabled = true;
-    setSelfRankStatus("Checking this Surface device…");
-    try {
-      const data = await callSelfRank("GET");
-      const rank = String(data.rank || data.role || "user").toLowerCase();
-      if (["user", "admin", "codev", "owner"].includes(rank)) {
-        document.getElementById("self-rank-value").value = rank;
-      }
-      setSelfRankStatus("Current rank: " + (rank === "codev" ? "Co-dev" : rank.charAt(0).toUpperCase() + rank.slice(1)) + ".", "good");
-    } catch (error) {
-      setSelfRankStatus(error.message || "Could not check the current rank.", "bad");
-    } finally {
-      checkButton.disabled = false;
-    }
-  }
-  async function saveSelfRank() {
-    const saveButton = document.getElementById("self-rank-save");
-    const checkButton = document.getElementById("self-rank-check");
-    saveButton.disabled = true;
-    checkButton.disabled = true;
-    setSelfRankStatus("Saving your rank…");
-    try {
-      const selected = document.getElementById("self-rank-value").value;
-      const data = await callSelfRank("POST", selected);
-      const rank = String(data.rank || data.role || selected).toLowerCase();
-      setSelfRankStatus("Saved. This device is now " + (rank === "codev" ? "Co-dev" : rank.charAt(0).toUpperCase() + rank.slice(1)) + ". Reopen Surface or refresh its account status to apply access.", "good");
-    } catch (error) {
-      setSelfRankStatus(error.message || "Could not save the selected rank.", "bad");
-    } finally {
-      saveButton.disabled = false;
-      checkButton.disabled = false;
-    }
-  }
-
+  // Rank changes are submitted through the already-authenticated /admin form.
+  // No Surface chat token is needed; the admin dashboard password authorizes it.
   // Smooth auto-refresh every 15 seconds
   setInterval(function() {
     // Append the password so the server doesn't return the login page!
@@ -1197,25 +1134,6 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
   }, 15000);
 </script>
 </head><body>
-<section class="rank-panel" aria-labelledby="self-rank-heading">
-  <h2 id="self-rank-heading">Choose your own Surface rank</h2>
-  <p class="rank-sub">This changes the rank of the device authenticated by your Surface session token. It does not change other users.</p>
-  <label for="self-rank-token">This device's session token</label>
-  <input id="self-rank-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste chat_token from this PC's config.json">
-  <p class="rank-hint">On Windows, open %APPDATA%\WebAnswer\config.json and copy the value of <code>chat_token</code>. Keep it private.</p>
-  <label for="self-rank-value">Select your rank</label>
-  <select id="self-rank-value">
-    <option value="user">User</option>
-    <option value="admin">Admin</option>
-    <option value="codev">Co-dev</option>
-    <option value="owner">Owner</option>
-  </select>
-  <div class="rank-buttons">
-    <button class="rank-check" id="self-rank-check" type="button" onclick="checkSelfRank()">Check current rank</button>
-    <button class="rank-save" id="self-rank-save" type="button" onclick="saveSelfRank()">Save my rank</button>
-  </div>
-  <p class="rank-status" id="self-rank-status" role="status" aria-live="polite"></p>
-</section>
 {% if not authed %}
   <div class="login">
     <h1>Admin Login</h1>
@@ -1234,7 +1152,7 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
         <a href="/admin">Log out</a>
       </div>
     </div>
-    
+    {% if notice %}<div class="admin-notice {% if notice_kind == 'error' %}error{% endif %}" role="status">{{ notice }}</div>{% endif %}
     <div class="stats">
       <div class="stat-card">
         <h2>{{ devices|length }}</h2>
@@ -1249,8 +1167,9 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
       </div>
     </div>
 
+    <p class="rank-hint">To change your own rank, find the row for your device using its name, device ID or IP address. Choose User, Admin, Co-dev or Owner in that row and press <strong>Save rank</strong>. This uses your existing admin-page login; no Surface chat key is required.</p>
     <table>
-      <thead><tr><th>Username / Device</th><th>Device ID</th><th>IP Address</th><th>Platform</th><th>Version</th><th>Rank</th><th>Last seen</th><th>Status</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Username / Device</th><th>Device ID</th><th>IP Address</th><th>Platform</th><th>Version</th><th>Rank / Change rank</th><th>Last seen</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
       {% for d in devices %}
         <tr>
@@ -1259,7 +1178,22 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
           <td class="mono" title="First IP: {{ d.first_ip or 'unknown' }}; IP changes recorded: {{ d.ip_history|length }}">{{ d.ip or "—" }}</td>
           <td>{{ d.platform or "—" }}</td>
           <td>{{ d.version }}</td>
-          <td><span class="role role-{{ d.role }}">{{ d.rank or d.role }}</span></td>
+          <td>
+            <div class="device-rank-editor">
+              <span class="role role-{{ d.role }}">{{ d.rank or d.role }}</span>
+              <form method="post" class="device-rank-form">
+                <input type="hidden" name="did" value="{{ d.device_id }}">
+                <input type="hidden" name="p" value="{{ password }}">
+                <select class="role-select" name="new_role" aria-label="Set rank for {{ d.display_name or d.hostname or 'this device' }}">
+                  <option value="user" {% if d.role == 'user' %}selected{% endif %}>User</option>
+                  <option value="admin" {% if d.role == 'admin' %}selected{% endif %}>Admin</option>
+                  <option value="codev" {% if d.role == 'codev' %}selected{% endif %}>Co-dev</option>
+                  <option value="owner" {% if d.role == 'owner' %}selected{% endif %}>Owner</option>
+                </select>
+                <button class="b rank-save-inline" name="action" value="set_role">Save rank</button>
+              </form>
+            </div>
+          </td>
           <td>{{ d.last_seen_str }}</td>
           <td>
             {% if d.blocked %}
@@ -1368,41 +1302,77 @@ def admin_users_json():
 @app.route("/admin", methods=["GET", "POST"])
 def admin():
     pw = (request.form.get("p") or request.args.get("p", "")).strip()
-    authed = (pw == ADMIN_PASSWORD)
+    expected_password = str(ADMIN_PASSWORD or "")
+    authed = bool(expected_password) and hmac.compare_digest(pw.encode("utf-8"), expected_password.encode("utf-8"))
     wrong = bool(pw) and not authed
+    notice = ""
+    notice_kind = "success"
 
     if request.method == "POST" and authed:
-        did = request.form.get("did", "")
-        action = request.form.get("action", "")
-        if action == "set_role":
-            return "Rank changes must be made from an authenticated Owner device in Surface.", 403
+        raw_did = str(request.form.get("did", "")).strip()
+        action = str(request.form.get("action", "")).strip()
         with _DB_LOCK:
             data = _load()
-            if did in data["devices"]:
-                if action == "block": data["devices"][did]["blocked"] = True
-                elif action == "unblock": data["devices"][did]["blocked"] = False
+            devices = data.get("devices", {}) if isinstance(data, dict) else {}
+            canonical_id = _resolve_device_key(devices, raw_did) if raw_did else None
+            target = devices.get(canonical_id) if canonical_id else None
+
+            if action == "set_role":
+                new_role = str(request.form.get("new_role", "")).strip().lower()
+                if new_role not in VALID_ROLES:
+                    notice = "Choose User, Admin, Co-dev or Owner."
+                    notice_kind = "error"
+                elif not isinstance(target, dict):
+                    notice = "That device could not be found. Refresh the device list and try again."
+                    notice_kind = "error"
+                else:
+                    now = time.time()
+                    target["device_id"] = canonical_id
+                    target["role"] = new_role
+                    target["rank"] = new_role
+                    target["rank_updated_at"] = now
+                    target["rank_updated_by"] = "admin_dashboard"
+                    plan = str(target.get("subscription_plan") or target.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN).strip().lower()
+                    target["subscription_status"] = "active" if plan in VALID_SUBSCRIPTION_PLANS or new_role in {"owner", "codev"} else "inactive"
+                    _save(data)
+                    device_name = str(target.get("display_name") or target.get("hostname") or canonical_id)[:64]
+                    label = "Co-dev" if new_role == "codev" else new_role.title()
+                    notice = f"Saved: {device_name} is now {label}."
+            elif action in {"block", "unblock"} and isinstance(target, dict):
+                target["blocked"] = action == "block"
                 _save(data)
+                device_name = str(target.get("display_name") or target.get("hostname") or canonical_id)[:64]
+                notice = f"{device_name} has been {'blocked' if action == 'block' else 'unblocked'}."
+            elif action in {"block", "unblock"}:
+                notice = "That device could not be found. Refresh the device list and try again."
+                notice_kind = "error"
 
     data = _load()
-    devices = list(data["devices"].values())
+    devices_map = data.get("devices", {}) if isinstance(data, dict) else {}
+    if not isinstance(devices_map, dict):
+        devices_map = {}
+    devices = list(devices_map.values())
     now = time.time()
-    
+
     for d in devices:
         d["last_seen_str"] = _last_seen_str(d.get("last_seen", 0))
         d["role"] = str(d.get("role") or d.get("rank") or "user").lower()
+        if d["role"] not in VALID_ROLES:
+            d["role"] = "user"
         d["rank"] = d["role"]
-        # Surface checks in about every 60 seconds. Use a 150-second grace window
-        # so ordinary scheduling jitter does not make connected users flicker offline.
+        # Surface checks in about every 60 seconds. Use a 150-second grace window so
+        # ordinary scheduling jitter does not make connected users flicker offline.
         d["status"] = "online" if _is_online(d, now) else "offline"
-            
-    devices.sort(key=lambda d: -d.get("last_seen", 0))
-    
+
+    devices.sort(key=lambda d: -_timestamp(d.get("last_seen", 0)))
+
     return render_template_string(ADMIN_HTML, authed=authed, wrong=wrong,
                                   devices=devices, blocked=sum(1 for d in devices if d.get("blocked")),
                                   ip_history_limit=IP_HISTORY_LIMIT,
-                                  password=pw if authed else "")
+                                  password=pw if authed else "", notice=notice,
+                                  notice_kind=notice_kind)
 
 if __name__ == "__main__":
     print(f"🛡  License server on http://localhost:{PORT}")
-    print(f"    Admin page and self-rank selector:  http://localhost:{PORT}/admin")
+    print(f"    Admin page and device rank controls:  http://localhost:{PORT}/admin")
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", PORT)), debug=False)

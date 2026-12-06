@@ -18,9 +18,6 @@ ONLINE_WINDOW_SECONDS = 150
 VALID_ROLES = {"user", "admin", "codev", "owner"}
 VALID_SUBSCRIPTION_PLANS = {"pro", "max", "ultra"}
 UNASSIGNED_SUBSCRIPTION_PLAN = "unassigned"
-# New device registrations start on the Pro (Starter) tier. Existing devices
-# keep their saved plan; the Owner can still change or revoke it.
-DEFAULT_NEW_DEVICE_SUBSCRIPTION_PLAN = "pro"
 DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "licenses.json")
 
 app = Flask(__name__)
@@ -94,49 +91,6 @@ def _save(data):
         json.dump(data, f, indent=2)
     os.replace(tmp, DB)
 
-
-def _resolve_device_key(devices, requested_id):
-    """Resolve canonical IDs and legacy/short IDs without guessing ambiguously.
-
-    Older Surface clients displayed and sometimes submitted only the first eight
-    characters of a device ID. New clients send the full ID. Exact matches win;
-    a prefix is accepted only when it identifies exactly one device.
-    """
-    target = str(requested_id or "").strip()
-    if not target or not isinstance(devices, dict):
-        return None
-    if isinstance(devices.get(target), dict):
-        return target
-
-    folded = target.casefold()
-    exact = []
-    for stored_id, record in devices.items():
-        if not isinstance(record, dict):
-            continue
-        key = str(stored_id)
-        embedded = str(record.get("device_id") or "").strip()
-        if key.casefold() == folded or embedded.casefold() == folded:
-            exact.append(key)
-    exact = list(dict.fromkeys(exact))
-    if len(exact) == 1:
-        return exact[0]
-    if len(exact) > 1:
-        return None
-
-    # Compatibility for older UI selections that sent the short visible ID.
-    if len(target) < 6:
-        return None
-    matches = []
-    for stored_id, record in devices.items():
-        if not isinstance(record, dict):
-            continue
-        key = str(stored_id)
-        embedded = str(record.get("device_id") or "").strip()
-        if key.casefold().startswith(folded) or embedded.casefold().startswith(folded):
-            matches.append(key)
-    matches = list(dict.fromkeys(matches))
-    return matches[0] if len(matches) == 1 else None
-
 @app.route("/icon.png")
 def app_icon():
     return send_from_directory(os.path.dirname(os.path.abspath(__file__)), "icon.png", mimetype="image/png")
@@ -170,9 +124,7 @@ def checkin():
                 "ip": ip, "first_seen": now, "registered_at": now, "last_seen": now,
                 "session_active": True,
                 "blocked": False, "role": "user", "rank": "user",
-                "subscription_plan": DEFAULT_NEW_DEVICE_SUBSCRIPTION_PLAN,
-                "plan": DEFAULT_NEW_DEVICE_SUBSCRIPTION_PLAN,
-                "subscription_status": "active",
+                "subscription_plan": UNASSIGNED_SUBSCRIPTION_PLAN, "plan": UNASSIGNED_SUBSCRIPTION_PLAN,
                 "chat_token": secrets.token_urlsafe(32),
             }
             data["devices"][did] = dev
@@ -283,7 +235,7 @@ def admin_set_subscription_plan():
     body = request.get_json(silent=True) or {}
     if not isinstance(body, dict):
         return jsonify({"error": "A JSON object is required."}), 400
-    target_id = str(body.get("device_id") or body.get("user_id") or body.get("target_id") or body.get("id") or "").strip()
+    target_id = str(body.get("device_id", "")).strip()
     plan = str(body.get("plan", "")).strip().lower()
     if not target_id or len(target_id) > 64:
         return jsonify({"error": "Choose a valid user device."}), 400
@@ -292,11 +244,18 @@ def admin_set_subscription_plan():
     with _DB_LOCK:
         data = _load()
         devices = data.get("devices", {})
-        # Resolve current canonical IDs and IDs retained by older Surface UIs.
-        canonical_id = _resolve_device_key(devices, target_id)
+        # The dictionary key is the canonical device ID. Older license databases
+        # can contain a stale/missing device_id field inside the record, so accept
+        # either the canonical key or a legacy embedded ID and resolve to the key.
+        canonical_id = target_id if isinstance(devices.get(target_id), dict) else None
+        if canonical_id is None:
+            for stored_id, record in devices.items():
+                if isinstance(record, dict) and str(record.get("device_id") or "").strip() == target_id:
+                    canonical_id = str(stored_id)
+                    break
         target = devices.get(canonical_id) if canonical_id else None
         if not isinstance(target, dict):
-            return jsonify({"error": "The selected device could not be matched uniquely. Refresh the Users list and select it again."}), 404
+            return jsonify({"error": "That device was not found. Refresh the Users list and select the device again."}), 404
         target_id = canonical_id
         target["device_id"] = canonical_id
         now = time.time()
@@ -321,12 +280,15 @@ def admin_set_user_rank():
     body = request.get_json(silent=True) or {}
     if not isinstance(body, dict):
         return jsonify({"error": "A JSON object is required."}), 400
-    target_id = str(body.get("device_id") or body.get("user_id") or body.get("target_id") or body.get("id") or "").strip()
+    target_id = str(body.get("device_id", "")).strip()
     new_role = str(body.get("rank") or body.get("role") or "").strip().lower()
     if not target_id or len(target_id) > 64:
         return jsonify({"error": "Choose a valid user device."}), 400
     if new_role not in VALID_ROLES:
         return jsonify({"error": "Choose User, Admin, Co-dev, or Owner."}), 400
+    if target_id == owner_id and new_role != "owner":
+        return jsonify({"error": "You cannot remove your own Owner rank from this device."}), 400
+
     supplied_token = str(request.headers.get("X-Chat-Token", ""))
     with _DB_LOCK:
         data = _load()
@@ -338,12 +300,9 @@ def admin_set_user_rank():
         if (owner.get("blocked", False) or owner_role != "owner" or not owner_token
                 or not hmac.compare_digest(supplied_token.encode("utf-8"), owner_token.encode("utf-8"))):
             return jsonify({"error": "Only a currently authenticated Owner device can assign ranks."}), 403
-        target_id = _resolve_device_key(data.get("devices", {}), target_id)
-        target = data.get("devices", {}).get(target_id) if target_id else None
+        target = data.get("devices", {}).get(target_id)
         if not isinstance(target, dict):
-            return jsonify({"error": "The selected device could not be matched uniquely. Refresh the Users list and select it again."}), 404
-        if target_id == owner_id and new_role != "owner":
-            return jsonify({"error": "You cannot remove your own Owner rank from this device."}), 400
+            return jsonify({"error": "That device was not found."}), 404
         now = time.time()
         target["role"] = new_role
         target["rank"] = new_role
@@ -362,13 +321,6 @@ _CHAT_RATE = {}
 _CHAT_RATE_LOCK = threading.Lock()
 _CHAT_MAX_LENGTH = 2000
 _CHAT_MAX_HISTORY = 2000
-CHAT_CHANNELS = [
-    {"id": "general", "name": "general", "description": "General Surface chat"},
-    {"id": "help", "name": "help", "description": "Ask questions and help other users"},
-    {"id": "showcase", "name": "showcase", "description": "Share projects and things you have built"},
-    {"id": "off-topic", "name": "off-topic", "description": "Conversations outside Surface"},
-]
-_CHAT_CHANNEL_IDS = {item["id"] for item in CHAT_CHANNELS}
 
 
 def _chat_authenticated_device():
@@ -390,53 +342,17 @@ def _chat_authenticated_device():
         plan = str(dev.get("subscription_plan") or dev.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN).strip().lower()
         if role not in {"owner", "codev"} and plan not in VALID_SUBSCRIPTION_PLANS:
             return None, (jsonify({"error": "Messages require an active paid subscription. Open the Subscription section to activate a plan."}), 403)
-        return (did, str(dev.get("display_name") or dev.get("hostname") or "Surface user")[:64]), None
+        return (did, str(dev.get("hostname") or "Surface user")[:64]), None
 
 
-def _chat_public(message, did, channel_id="general"):
+def _chat_public(message, did):
     return {
         "id": int(message.get("id", 0)),
-        "channel_id": str(message.get("channel_id") or channel_id),
         "name": str(message.get("name") or "Surface user")[:64],
         "text": str(message.get("text") or "")[:_CHAT_MAX_LENGTH],
         "created_at": str(message.get("created_at") or ""),
         "is_mine": str(message.get("sender_id") or "") == did,
     }
-
-
-def _chat_channel_store(data, channel_id):
-    """Return mutable message list and sequence owner for a channel.
-
-    The pre-channel global history is retained as the #general channel so
-    existing conversations survive this update without a database reset.
-    """
-    if channel_id == "general":
-        messages = data.get("messages", [])
-        if not isinstance(messages, list):
-            messages = []
-            data["messages"] = messages
-        return messages, data, "message_seq"
-    stores = data.setdefault("channel_messages", {})
-    if not isinstance(stores, dict):
-        stores = {}
-        data["channel_messages"] = stores
-    store = stores.setdefault(channel_id, {"messages": [], "message_seq": 0})
-    if not isinstance(store, dict):
-        store = {"messages": [], "message_seq": 0}
-        stores[channel_id] = store
-    messages = store.get("messages", [])
-    if not isinstance(messages, list):
-        messages = []
-        store["messages"] = messages
-    return messages, store, "message_seq"
-
-
-@app.route("/chat/channels", methods=["GET"])
-def chat_channels():
-    _, auth_error = _chat_authenticated_device()
-    if auth_error:
-        return auth_error
-    return jsonify({"channels": CHAT_CHANNELS})
 
 
 @app.route("/chat/messages", methods=["GET", "POST"])
@@ -448,10 +364,7 @@ def chat_messages():
 
     if request.method == "POST":
         body = request.get_json(silent=True) or {}
-        channel_id = str(body.get("channel") or "general").strip().lower()
         raw_text = body.get("text", "")
-        if channel_id not in _CHAT_CHANNEL_IDS:
-            return jsonify({"error": "Choose a valid chat channel."}), 400
         if not isinstance(raw_text, str):
             return jsonify({"error": "Message text must be plain text."}), 400
         message_text = "".join(ch for ch in raw_text.strip() if ch in "\n\t" or ord(ch) >= 32)
@@ -471,29 +384,26 @@ def chat_messages():
 
         with _DB_LOCK:
             data = _load()
+            # Recheck block status at write-time in case an administrator blocked
+            # the device after the request's initial authentication.
             current = data.get("devices", {}).get(did, {})
             if not isinstance(current, dict) or current.get("blocked", False):
                 return jsonify({"error": "This device is blocked from using Surface chat."}), 403
-            messages, sequence_owner, sequence_key = _chat_channel_store(data, channel_id)
-            sequence_owner[sequence_key] = int(sequence_owner.get(sequence_key, 0) or 0) + 1
+            data["message_seq"] = int(data.get("message_seq", 0) or 0) + 1
             item = {
-                "id": sequence_owner[sequence_key], "channel_id": channel_id,
-                "sender_id": did,
-                "name": str(current.get("display_name") or current.get("hostname") or display_name)[:64],
+                "id": data["message_seq"], "sender_id": did,
+                "name": str(current.get("hostname") or display_name)[:64],
                 "text": message_text,
                 "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
+            messages = data.get("messages", [])
+            if not isinstance(messages, list):
+                messages = []
             messages.append(item)
-            if channel_id == "general":
-                data["messages"] = messages[-_CHAT_MAX_HISTORY:]
-            else:
-                data["channel_messages"][channel_id]["messages"] = messages[-_CHAT_MAX_HISTORY:]
+            data["messages"] = messages[-_CHAT_MAX_HISTORY:]
             _save(data)
-        return jsonify({"message": _chat_public(item, did, channel_id)}), 201
+        return jsonify({"message": _chat_public(item, did)}), 201
 
-    channel_id = str(request.args.get("channel") or "general").strip().lower()
-    if channel_id not in _CHAT_CHANNEL_IDS:
-        return jsonify({"error": "Choose a valid chat channel."}), 400
     try:
         after = max(0, int(request.args.get("after", "0")))
     except (TypeError, ValueError):
@@ -504,14 +414,15 @@ def chat_messages():
         limit = 100
     with _DB_LOCK:
         data = _load()
-        messages, sequence_owner, sequence_key = _chat_channel_store(data, channel_id)
+        messages = data.get("messages", [])
+        if not isinstance(messages, list):
+            messages = []
         if after > 0:
             selected = [m for m in messages if isinstance(m, dict) and int(m.get("id", 0) or 0) > after][:limit]
         else:
             selected = [m for m in messages if isinstance(m, dict)][-limit:]
         latest_id = max([int(m.get("id", 0) or 0) for m in messages if isinstance(m, dict)] or [0])
-    return jsonify({"messages": [_chat_public(m, did, channel_id) for m in selected], "latest_id": latest_id,
-                    "channel": channel_id})
+    return jsonify({"messages": [_chat_public(m, did) for m in selected], "latest_id": latest_id})
 
 
 def _last_seen_str(ts):
@@ -697,8 +608,6 @@ def admin_users_json():
             rank = "user"
         users.append({
             "id": str(device_id),
-            "device_id": str(device_id),
-            "selection_id": str(device_id),
             "name": str(device.get("display_name") or device.get("hostname") or "Unknown")[:64],
             "display_name": str(device.get("display_name") or device.get("username") or device.get("hostname") or "Unknown")[:64],
             "username": str(device.get("username") or device.get("display_name") or device.get("hostname") or "Unknown")[:64],

@@ -9,6 +9,8 @@ import os
 import time
 import threading
 import secrets
+import shutil
+import tempfile
 from datetime import datetime, timezone
 
 ADMIN_PASSWORD = os.environ.get("WA_ADMIN_PASSWORD", "admin123")   # ← change this!
@@ -21,26 +23,142 @@ UNASSIGNED_SUBSCRIPTION_PLAN = "unassigned"
 # New device registrations start on the Pro (Starter) tier. Existing devices
 # keep their saved plan; the Owner can still change or revoke it.
 DEFAULT_NEW_DEVICE_SUBSCRIPTION_PLAN = "pro"
-DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "licenses.json")
+# Prefer an explicitly configured persistent location. On Render, attach a
+# persistent disk (for example mounted at /var/data) and set
+# SURFACE_LICENSE_DATA_DIR=/var/data. RENDER_DISK_PATH is also honored when
+# the hosting environment provides it. The legacy in-project location remains
+# the fallback for local development and older deployments.
+_SERVER_DIR = os.path.dirname(os.path.abspath(__file__))
+_LEGACY_DB = os.path.join(_SERVER_DIR, "licenses.json")
+_explicit_db = os.environ.get("SURFACE_LICENSE_DB_PATH") or os.environ.get("LICENSE_DB_PATH")
+_data_dir = os.environ.get("SURFACE_LICENSE_DATA_DIR") or os.environ.get("RENDER_DISK_PATH")
+if not _data_dir and os.path.isdir("/var/data"):
+    _data_dir = "/var/data"  # Common Render persistent-disk mount path.
+if _explicit_db:
+    DB = os.path.abspath(os.path.expanduser(_explicit_db))
+elif _data_dir:
+    DB = os.path.join(os.path.abspath(os.path.expanduser(_data_dir)), "licenses.json")
+else:
+    DB = _LEGACY_DB
+
+
+class LicenseDatabaseError(RuntimeError):
+    """The license database could not be safely read or written."""
+
 
 app = Flask(__name__)
 _DB_LOCK = threading.Lock()
 
-def _load():
+
+@app.errorhandler(LicenseDatabaseError)
+def _database_error_response(error):
+    app.logger.exception("Surface license database operation failed")
+    return jsonify({
+        "error": "The license database could not be read or saved. Existing data was not replaced. "
+                 "Check the server storage path and permissions, then review the server logs."
+    }), 503
+
+
+def _backup_path():
+    return os.fspath(DB) + ".bak"
+
+
+def _read_database(path):
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("database root must be a JSON object")
+    return data
+
+
+def _atomic_copy(source, destination):
+    """Copy a recovery source without exposing a partially written database."""
+    destination = os.path.abspath(os.fspath(destination))
+    parent = os.path.dirname(destination) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".surface-license-restore-", suffix=".tmp", dir=parent)
     try:
-        with open(DB, encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            data = {}
+        with os.fdopen(fd, "wb") as out, open(source, "rb") as src:
+            shutil.copyfileobj(src, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, destination)
     except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def _migrate_legacy_database_if_needed():
+    """Copy the old in-project JSON database to the configured persistent disk once."""
+    current = os.path.abspath(os.fspath(DB))
+    legacy = os.path.abspath(_LEGACY_DB)
+    if current == legacy or os.path.exists(current) or not os.path.isfile(legacy):
+        return
+    try:
+        os.makedirs(os.path.dirname(current), exist_ok=True)
+        _atomic_copy(legacy, current)
+        app.logger.info("Migrated Surface license database from %s to %s", legacy, current)
+    except OSError as exc:
+        raise LicenseDatabaseError(
+            f"could not migrate the existing database from {legacy} to {current}: {exc}"
+        ) from exc
+
+
+def _load():
+    """Load the existing license database without silently replacing damaged data.
+
+    If the primary JSON file is missing or corrupt, a valid .bak copy is restored.
+    An unreadable database with no valid backup raises an error rather than
+    returning an empty database that the next check-in could overwrite.
+    """
+    database_path = os.path.abspath(os.fspath(DB))
+    backup_path = _backup_path()
+    _migrate_legacy_database_if_needed()
+
+    data = None
+    if os.path.isfile(database_path):
+        try:
+            data = _read_database(database_path)
+        except (OSError, ValueError, json.JSONDecodeError) as primary_error:
+            if os.path.isfile(backup_path):
+                try:
+                    data = _read_database(backup_path)
+                    _atomic_copy(backup_path, database_path)
+                    app.logger.warning(
+                        "Recovered Surface license database from backup after primary read failure: %s",
+                        primary_error,
+                    )
+                except Exception as backup_error:
+                    raise LicenseDatabaseError(
+                        f"the database and its backup are unreadable; existing files were left untouched. "
+                        f"Primary error: {primary_error}; backup error: {backup_error}"
+                    ) from backup_error
+            else:
+                raise LicenseDatabaseError(
+                    f"could not read {database_path}; no valid backup exists, so the server refused "
+                    f"to create an empty database: {primary_error}"
+                ) from primary_error
+    elif os.path.isfile(backup_path):
+        try:
+            data = _read_database(backup_path)
+            _atomic_copy(backup_path, database_path)
+            app.logger.warning("Restored missing Surface license database from %s", backup_path)
+        except Exception as backup_error:
+            raise LicenseDatabaseError(
+                f"the primary database is missing and its backup could not be restored: {backup_error}"
+            ) from backup_error
+    else:
         data = {}
-    # Keep old license databases compatible while storing the shared room in
-    # the same durable JSON database used by the existing deployment.
+
+    # Keep old license databases compatible while preserving all existing data.
     data.setdefault("devices", {})
     data.setdefault("messages", [])
     data.setdefault("message_seq", 0)
 
-    # Migrate older device records in memory while preserving all existing data.
+    # Migrate older device records in memory while storing both rank aliases.
     devices = data.get("devices")
     if not isinstance(devices, dict):
         devices = {}
@@ -89,10 +207,61 @@ def _is_online(device, now=None):
     return last_seen > 0 and max(0.0, now - last_seen) <= ONLINE_WINDOW_SECONDS
 
 def _save(data):
-    tmp = DB + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, DB)
+    """Durably save JSON with an atomic replace and a last-known-good backup."""
+    if not isinstance(data, dict):
+        raise LicenseDatabaseError("refusing to save a non-object license database")
+    database_path = os.path.abspath(os.fspath(DB))
+    parent = os.path.dirname(database_path) or "."
+    backup_path = database_path + ".bak"
+    temporary = None
+    backup_temporary = None
+    try:
+        os.makedirs(parent, exist_ok=True)
+        payload = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
+        fd, temporary = tempfile.mkstemp(prefix=".surface-license-", suffix=".tmp", dir=parent)
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+
+        # Keep a backup of the previous valid database before replacing it.
+        if os.path.isfile(database_path):
+            try:
+                _read_database(database_path)
+                bfd, backup_temporary = tempfile.mkstemp(prefix=".surface-license-backup-", suffix=".tmp", dir=parent)
+                with os.fdopen(bfd, "wb") as out, open(database_path, "rb") as src:
+                    shutil.copyfileobj(src, out)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(backup_temporary, backup_path)
+                backup_temporary = None
+            except (OSError, ValueError, json.JSONDecodeError) as backup_error:
+                # Do not replace a known-good .bak with a damaged primary file.
+                app.logger.warning("Could not refresh license database backup; retaining existing backup: %s", backup_error)
+
+        os.replace(temporary, database_path)
+        temporary = None
+        # Flush the containing directory entry on POSIX hosts when supported.
+        if hasattr(os, "O_DIRECTORY"):
+            try:
+                dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
+    except Exception as exc:
+        raise LicenseDatabaseError(
+            f"could not save the license database at {database_path}: {exc}"
+        ) from exc
+    finally:
+        for leftover in (temporary, backup_temporary):
+            if leftover:
+                try:
+                    os.unlink(leftover)
+                except OSError:
+                    pass
 
 
 def _resolve_device_key(devices, requested_id):

@@ -13,8 +13,6 @@ import secrets
 import shutil
 import tempfile
 import ipaddress
-import re
-from urllib.parse import urlsplit
 from datetime import datetime, timezone
 
 ADMIN_PASSWORD = os.environ.get("WA_ADMIN_PASSWORD", "admin123")   # ← change this!
@@ -56,7 +54,6 @@ IP_HISTORY_LIMIT = 20  # Keep a bounded history of distinct client IP addresses 
 _MONGO_CLIENT = None
 _MONGO_CLIENT_URI = None
 _MONGO_CLIENT_LOCK = threading.Lock()
-_MONGO_LAST_ERROR = ""
 
 
 class LicenseDatabaseError(RuntimeError):
@@ -67,26 +64,12 @@ app = Flask(__name__)
 _DB_LOCK = threading.Lock()
 
 
-def _safe_database_error_message(error):
-    """Return useful database diagnostics without ever echoing credentials."""
-    message = str(error or "Unknown database error")
-    message = re.sub(r"(?i)(mongodb(?:\+srv)?://)[^@\s]+@", r"\1***@", message)
-    # Do not return environment values or query-string credentials to callers.
-    for key in ("MONGODB_URI", "MONGO_URI", "MONGODB_URL", "MONGO_URL", "MONGODB_CONNECTION_STRING"):
-        secret = os.environ.get(key, "").strip()
-        if secret:
-            message = message.replace(secret, "<MongoDB URI hidden>")
-    return message[:700]
-
-
 @app.errorhandler(LicenseDatabaseError)
 def _database_error_response(error):
-    safe_message = _safe_database_error_message(error)
-    app.logger.error("Surface license database operation failed: %s", safe_message)
+    app.logger.exception("Surface license database operation failed")
     return jsonify({
-        "error": "The license database could not be read or saved. Existing data was not replaced.",
-        "details": safe_message,
-        "storage_backend": "mongodb" if _mongodb_is_enabled() else "local_json",
+        "error": "The license database could not be read or saved. Existing data was not replaced. "
+                 "Check the server storage path and permissions, then review the server logs."
     }), 503
 
 
@@ -256,49 +239,16 @@ def _normalize_database_data(data):
     return data
 
 
-def _get_mongodb_uri():
-    """Accept common Render/Atlas environment-variable names for the same URI."""
-    for key in ("MONGODB_URI", "MONGO_URI", "MONGODB_URL", "MONGO_URL", "MONGODB_CONNECTION_STRING"):
-        value = str(os.environ.get(key) or "").strip()
-        if value:
-            return value
-    return ""
-
-
 def _mongodb_is_enabled():
-    return bool(_get_mongodb_uri())
+    return bool((os.environ.get("MONGODB_URI") or os.environ.get("MONGO_URI") or "").strip())
 
 
 def _mongo_collection():
-    """Return a reusable MongoDB collection after validating the URI and pinging Atlas."""
-    global _MONGO_CLIENT, _MONGO_CLIENT_URI, _MONGO_LAST_ERROR
-    uri = _get_mongodb_uri()
+    """Return the shared MongoDB collection, creating a reusable client lazily."""
+    global _MONGO_CLIENT, _MONGO_CLIENT_URI
+    uri = (os.environ.get("MONGODB_URI") or os.environ.get("MONGO_URI") or "").strip()
     if not uri:
-        raise LicenseDatabaseError(
-            "MongoDB is not enabled. Add MONGODB_URI to the Render service environment variables."
-        )
-
-    # A slash in a MongoDB username/password must be percent-encoded. The
-    # malformed URI supplied during setup placed part of the password after
-    # the authority, causing PyMongo to parse the host incorrectly.
-    try:
-        parsed = urlsplit(uri)
-        if parsed.scheme not in {"mongodb", "mongodb+srv"}:
-            raise LicenseDatabaseError("MONGODB_URI must start with mongodb:// or mongodb+srv://")
-        if "@" in uri and ("@" not in parsed.netloc or parsed.netloc.count("@") != 1):
-            raise LicenseDatabaseError(
-                "MONGODB_URI is malformed: a reserved character in the username/password is not URL-encoded. "
-                "Encode a slash as %2F, an at-sign as %40, a colon as %3A, and a hash as %23 in the password."
-            )
-        # Force evaluation of host and port so malformed authority strings fail here.
-        if not parsed.hostname:
-            raise LicenseDatabaseError("MONGODB_URI does not contain a valid MongoDB host.")
-        _ = parsed.port
-    except LicenseDatabaseError:
-        raise
-    except Exception as exc:
-        raise LicenseDatabaseError(f"MONGODB_URI is malformed: {exc}") from exc
-
+        raise LicenseDatabaseError("MONGODB_URI is not configured")
     try:
         with _MONGO_CLIENT_LOCK:
             if _MONGO_CLIENT is None or _MONGO_CLIENT_URI != uri:
@@ -311,45 +261,18 @@ def _mongo_collection():
                     from pymongo import MongoClient
                 except ImportError as exc:
                     raise LicenseDatabaseError(
-                        "MongoDB is configured but PyMongo is not installed. Add 'pymongo[srv]' to requirements.txt and redeploy."
+                        "MongoDB is configured but PyMongo is not installed. Add pymongo to the license-server requirements and redeploy."
                     ) from exc
-                candidate = None
-                try:
-                    candidate = MongoClient(
-                        uri,
-                        serverSelectionTimeoutMS=15000,
-                        connectTimeoutMS=15000,
-                        socketTimeoutMS=30000,
-                        retryWrites=True,
-                        w="majority",
-                        appname="SurfaceLicenseServer",
-                    )
-                    # MongoClient is lazy: construction alone does not prove
-                    # credentials, DNS, network access, or Atlas availability.
-                    candidate.admin.command("ping")
-                except Exception as exc:
-                    if candidate is not None:
-                        try:
-                            candidate.close()
-                        except Exception:
-                            pass
-                    _MONGO_CLIENT = None
-                    _MONGO_CLIENT_URI = None
-                    _MONGO_LAST_ERROR = _safe_database_error_message(exc)
-                    raise LicenseDatabaseError(
-                        "Could not connect to MongoDB Atlas. Check the URL-encoded MONGODB_URI, "
-                        "Database Access username/password, Atlas Network Access allowlist, and outbound Render access. "
-                        f"Connection detail: {_MONGO_LAST_ERROR}"
-                    ) from exc
-                _MONGO_CLIENT = candidate
+                _MONGO_CLIENT = MongoClient(
+                    uri, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000,
+                    socketTimeoutMS=20000, appname="SurfaceLicenseServer",
+                )
                 _MONGO_CLIENT_URI = uri
-                _MONGO_LAST_ERROR = ""
             return _MONGO_CLIENT[MONGODB_DB_NAME][MONGODB_COLLECTION_NAME]
     except LicenseDatabaseError:
         raise
     except Exception as exc:
-        _MONGO_LAST_ERROR = _safe_database_error_message(exc)
-        raise LicenseDatabaseError(f"Could not initialize the MongoDB client: {_MONGO_LAST_ERROR}") from exc
+        raise LicenseDatabaseError(f"could not initialize the MongoDB client: {exc}") from exc
 
 
 def _mongo_chat_collection():
@@ -603,45 +526,6 @@ def _save(data):
                 except OSError:
                     pass
 
-
-
-@app.route("/health/database", methods=["GET"])
-def database_health():
-    """Verify selected storage backend and perform a real MongoDB write/read probe."""
-    if not _mongodb_is_enabled():
-        return jsonify({
-            "ok": False,
-            "backend": "local_json",
-            "message": "This Render service is not configured to use MongoDB. Add MONGODB_URI in Environment and redeploy.",
-        }), 503
-    try:
-        # _mongo_collection validates the URI, authenticates, and runs ping.
-        _mongo_collection()
-        health_collection = _MONGO_CLIENT[MONGODB_DB_NAME]["surface_health"]
-        now = datetime.now(timezone.utc)
-        health_collection.update_one(
-            {"_id": "license-server-write-read-check"},
-            {"$set": {"last_checked_at": now, "status": "ok"}},
-            upsert=True,
-        )
-        saved = health_collection.find_one({"_id": "license-server-write-read-check"})
-        if not isinstance(saved, dict) or saved.get("status") != "ok":
-            raise LicenseDatabaseError("MongoDB accepted the health update but the saved test record could not be read back.")
-        return jsonify({
-            "ok": True,
-            "backend": "mongodb",
-            "database": MONGODB_DB_NAME,
-            "state_collection": MONGODB_COLLECTION_NAME,
-            "chat_collection": MONGODB_CHAT_COLLECTION_NAME,
-            "write_read_test": "passed",
-            "message": "MongoDB connection, write, and read all succeeded.",
-        })
-    except LicenseDatabaseError as exc:
-        return jsonify({"ok": False, "backend": "mongodb", "message": _safe_database_error_message(exc)}), 503
-    except Exception as exc:
-        safe = _safe_database_error_message(exc)
-        app.logger.error("MongoDB health check failed: %s", safe)
-        return jsonify({"ok": False, "backend": "mongodb", "message": safe}), 503
 
 def _resolve_device_key(devices, requested_id):
     """Resolve canonical IDs and legacy/short IDs without guessing ambiguously.
@@ -1460,7 +1344,6 @@ def admin():
                                   password=pw if authed else "")
 
 if __name__ == "__main__":
-    print(f"Surface License Server on port {os.environ.get('PORT', PORT)}")
-    print(f"Storage backend: {'MongoDB Atlas' if _mongodb_is_enabled() else 'LOCAL JSON (MongoDB not configured)'}")
-    print("Database diagnostics: /health/database")
+    print(f"🛡  License server on http://localhost:{PORT}")
+    print(f"    Admin page:  http://localhost:{PORT}/admin")
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", PORT)), debug=False)

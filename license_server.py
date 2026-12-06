@@ -8,7 +8,8 @@ import json
 import os
 import time
 import threading
-from datetime import datetime
+import secrets
+from datetime import datetime, timezone
 
 ADMIN_PASSWORD = os.environ.get("WA_ADMIN_PASSWORD", "admin123")   # ← change this!
 PORT = 5050
@@ -19,10 +20,18 @@ _DB_LOCK = threading.Lock()
 
 def _load():
     try:
-        with open(DB) as f:
-            return json.load(f)
+        with open(DB, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            data = {}
     except Exception:
-        return {"devices": {}}
+        data = {}
+    # Keep old license databases compatible while storing the shared room in
+    # the same durable JSON database used by the existing deployment.
+    data.setdefault("devices", {})
+    data.setdefault("messages", [])
+    data.setdefault("message_seq", 0)
+    return data
 
 def _save(data):
     tmp = DB + ".tmp"
@@ -53,21 +62,132 @@ def checkin():
         data = _load()
         dev = data["devices"].get(did)
         if not dev:
-            data["devices"][did] = {
+            dev = {
                 "device_id": did, "hostname": hostname, "version": version,
                 "ip": ip, "first_seen": now, "last_seen": now, "blocked": False, "role": "user"
             }
+            data["devices"][did] = dev
         else:
             dev["last_seen"] = now
             if hostname: dev["hostname"] = hostname
             if version: dev["version"] = version
             dev["ip"] = ip
             if "role" not in dev: dev["role"] = "user"
+        # A stable per-device token prevents users from impersonating each other
+        # by simply supplying another device ID to the chat API.
+        if not isinstance(dev.get("chat_token"), str) or len(dev.get("chat_token", "")) < 24:
+            dev["chat_token"] = secrets.token_urlsafe(32)
         _save(data)
         allowed = not data["devices"][did].get("blocked", False)
         user_role = data["devices"][did].get("role", "user")
+        chat_token = data["devices"][did]["chat_token"]
         
-    return jsonify({"allowed": allowed, "role": user_role})
+    return jsonify({"allowed": allowed, "role": user_role, "chat_token": chat_token})
+
+# ── Shared community chat ────────────────────────────────────────────────────
+_CHAT_RATE = {}
+_CHAT_RATE_LOCK = threading.Lock()
+_CHAT_MAX_LENGTH = 2000
+_CHAT_MAX_HISTORY = 2000
+
+
+def _chat_authenticated_device():
+    did = str(request.headers.get("X-Device-ID", "")).strip()
+    token = str(request.headers.get("X-Chat-Token", "")).strip()
+    if not did or len(did) > 64 or not token:
+        return None, (jsonify({"error": "A valid Surface chat session is required. Restart Surface to refresh its session."}), 401)
+    with _DB_LOCK:
+        data = _load()
+        dev = data.get("devices", {}).get(did)
+        if not isinstance(dev, dict):
+            return None, (jsonify({"error": "This device has not registered with the Surface license server."}), 401)
+        saved = str(dev.get("chat_token", ""))
+        if not saved or not hmac.compare_digest(token.encode("utf-8"), saved.encode("utf-8")):
+            return None, (jsonify({"error": "Invalid chat session. Restart Surface to refresh your session."}), 401)
+        if dev.get("blocked", False):
+            return None, (jsonify({"error": "This device is blocked from using Surface chat."}), 403)
+        return (did, str(dev.get("hostname") or "Surface user")[:64]), None
+
+
+def _chat_public(message, did):
+    return {
+        "id": int(message.get("id", 0)),
+        "name": str(message.get("name") or "Surface user")[:64],
+        "text": str(message.get("text") or "")[:_CHAT_MAX_LENGTH],
+        "created_at": str(message.get("created_at") or ""),
+        "is_mine": str(message.get("sender_id") or "") == did,
+    }
+
+
+@app.route("/chat/messages", methods=["GET", "POST"])
+def chat_messages():
+    device, auth_error = _chat_authenticated_device()
+    if auth_error:
+        return auth_error
+    did, display_name = device
+
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        raw_text = body.get("text", "")
+        if not isinstance(raw_text, str):
+            return jsonify({"error": "Message text must be plain text."}), 400
+        message_text = "".join(ch for ch in raw_text.strip() if ch in "\n\t" or ord(ch) >= 32)
+        if not message_text:
+            return jsonify({"error": "Write a message before sending."}), 400
+        if len(message_text) > _CHAT_MAX_LENGTH:
+            return jsonify({"error": "Messages can contain up to 2,000 characters."}), 400
+
+        now = time.time()
+        with _CHAT_RATE_LOCK:
+            recent = [t for t in _CHAT_RATE.get(did, []) if now - t < 10]
+            if len(recent) >= 5:
+                _CHAT_RATE[did] = recent
+                return jsonify({"error": "You're sending messages too quickly. Wait a few seconds."}), 429
+            recent.append(now)
+            _CHAT_RATE[did] = recent
+
+        with _DB_LOCK:
+            data = _load()
+            # Recheck block status at write-time in case an administrator blocked
+            # the device after the request's initial authentication.
+            current = data.get("devices", {}).get(did, {})
+            if not isinstance(current, dict) or current.get("blocked", False):
+                return jsonify({"error": "This device is blocked from using Surface chat."}), 403
+            data["message_seq"] = int(data.get("message_seq", 0) or 0) + 1
+            item = {
+                "id": data["message_seq"], "sender_id": did,
+                "name": str(current.get("hostname") or display_name)[:64],
+                "text": message_text,
+                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            messages = data.get("messages", [])
+            if not isinstance(messages, list):
+                messages = []
+            messages.append(item)
+            data["messages"] = messages[-_CHAT_MAX_HISTORY:]
+            _save(data)
+        return jsonify({"message": _chat_public(item, did)}), 201
+
+    try:
+        after = max(0, int(request.args.get("after", "0")))
+    except (TypeError, ValueError):
+        after = 0
+    try:
+        limit = min(100, max(1, int(request.args.get("limit", "100"))))
+    except (TypeError, ValueError):
+        limit = 100
+    with _DB_LOCK:
+        data = _load()
+        messages = data.get("messages", [])
+        if not isinstance(messages, list):
+            messages = []
+        if after > 0:
+            selected = [m for m in messages if isinstance(m, dict) and int(m.get("id", 0) or 0) > after][:limit]
+        else:
+            selected = [m for m in messages if isinstance(m, dict)][-limit:]
+        latest_id = max([int(m.get("id", 0) or 0) for m in messages if isinstance(m, dict)] or [0])
+    return jsonify({"messages": [_chat_public(m, did) for m in selected], "latest_id": latest_id})
+
 
 def _last_seen_str(ts):
     try:

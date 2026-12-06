@@ -126,13 +126,18 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
 <script>
   // Smooth auto-refresh every 15 seconds
   setInterval(function() {
-    fetch(window.location.href)
+    // Append the password so the server doesn't return the login page!
+    const currentPw = "{{ password }}";
+    const url = "/admin?p=" + encodeURIComponent(currentPw);
+    
+    fetch(url)
       .then(r => r.text())
       .then(html => {
         const doc = new DOMParser().parseFromString(html, 'text/html');
         const newTbody = doc.querySelector('tbody');
         if (newTbody) document.querySelector('tbody').innerHTML = newTbody.innerHTML;
-      });
+      })
+      .catch(e => console.log("Auto-refresh error:", e));
   }, 15000);
 </script>
 </head><body>

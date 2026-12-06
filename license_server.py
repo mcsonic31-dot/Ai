@@ -13,6 +13,9 @@ from datetime import datetime, timezone
 
 ADMIN_PASSWORD = os.environ.get("WA_ADMIN_PASSWORD", "admin123")   # ← change this!
 PORT = 5050
+# Check-ins run every 60 seconds in Surface; allow for normal scheduling/network jitter.
+ONLINE_WINDOW_SECONDS = 150
+VALID_ROLES = {"user", "admin", "codev", "owner"}
 DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "licenses.json")
 
 app = Flask(__name__)
@@ -31,7 +34,44 @@ def _load():
     data.setdefault("devices", {})
     data.setdefault("messages", [])
     data.setdefault("message_seq", 0)
+
+    # Migrate older device records in memory while preserving all existing data.
+    devices = data.get("devices")
+    if not isinstance(devices, dict):
+        devices = {}
+        data["devices"] = devices
+    for device_id, device in devices.items():
+        if not isinstance(device, dict):
+            devices[device_id] = device = {"device_id": str(device_id)}
+        role = str(device.get("role") or device.get("rank") or "user").strip().lower()
+        if role not in VALID_ROLES:
+            role = "user"
+        device["role"] = role
+        device["rank"] = role
+        device.setdefault("device_id", str(device_id))
+        device.setdefault("display_name", device.get("username") or device.get("hostname") or "Unknown")
+        device.setdefault("username", device.get("display_name") or device.get("hostname") or "Unknown")
+        device.setdefault("platform", "")
+        device.setdefault("version", "")
+        device.setdefault("ip", "")
+        device.setdefault("first_seen", device.get("registered_at", 0))
+        device.setdefault("registered_at", device.get("first_seen", 0))
+        device.setdefault("last_seen", 0)
+        device.setdefault("blocked", False)
     return data
+
+
+def _timestamp(value):
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _is_online(device, now=None):
+    now = time.time() if now is None else now
+    last_seen = _timestamp(device.get("last_seen", 0)) if isinstance(device, dict) else 0.0
+    return last_seen > 0 and max(0.0, now - last_seen) <= ONLINE_WINDOW_SECONDS
 
 def _save(data):
     tmp = DB + ".tmp"
@@ -56,23 +96,36 @@ def checkin():
     now = time.time()
     ip = (request.headers.get("X-Forwarded-For", request.remote_addr) or "").split(",")[0].strip()
     hostname = str(body.get("hostname", ""))[:64]
+    display_name = str(body.get("display_name") or body.get("username") or hostname or "Unknown")[:64]
     version = str(body.get("version", ""))[:32]
+    platform_name = str(body.get("platform", ""))[:80]
 
     with _DB_LOCK:
         data = _load()
         dev = data["devices"].get(did)
         if not dev:
             dev = {
-                "device_id": did, "hostname": hostname, "version": version,
-                "ip": ip, "first_seen": now, "last_seen": now, "blocked": False, "role": "user"
+                "device_id": did, "hostname": hostname, "display_name": display_name,
+                "username": display_name, "version": version, "platform": platform_name,
+                "ip": ip, "first_seen": now, "registered_at": now, "last_seen": now,
+                "blocked": False, "role": "user", "rank": "user"
             }
             data["devices"][did] = dev
         else:
             dev["last_seen"] = now
             if hostname: dev["hostname"] = hostname
+            if display_name and display_name != "Unknown":
+                dev["display_name"] = display_name
+                dev["username"] = display_name
             if version: dev["version"] = version
+            if platform_name: dev["platform"] = platform_name
             dev["ip"] = ip
-            if "role" not in dev: dev["role"] = "user"
+            dev.setdefault("first_seen", now)
+            dev.setdefault("registered_at", dev.get("first_seen", now))
+            role = str(dev.get("role") or dev.get("rank") or "user").strip().lower()
+            if role not in VALID_ROLES: role = "user"
+            dev["role"] = role
+            dev["rank"] = role
         # A stable per-device token prevents users from impersonating each other
         # by simply supplying another device ID to the chat API.
         if not isinstance(dev.get("chat_token"), str) or len(dev.get("chat_token", "")) < 24:
@@ -82,7 +135,7 @@ def checkin():
         user_role = data["devices"][did].get("role", "user")
         chat_token = data["devices"][did]["chat_token"]
         
-    return jsonify({"allowed": allowed, "role": user_role, "chat_token": chat_token})
+    return jsonify({"allowed": allowed, "role": user_role, "rank": user_role, "chat_token": chat_token})
 
 # ── Shared community chat ────────────────────────────────────────────────────
 _CHAT_RATE = {}
@@ -295,14 +348,15 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
     </div>
 
     <table>
-      <thead><tr><th>Hostname</th><th>Device ID</th><th>Version</th><th>Role</th><th>Last seen</th><th>Status</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Username / Device</th><th>Device ID</th><th>Platform</th><th>Version</th><th>Rank</th><th>Last seen</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
       {% for d in devices %}
         <tr>
-          <td><strong>{{ d.hostname or "Unknown" }}</strong></td>
+          <td><strong>{{ d.display_name or d.hostname or "Unknown" }}</strong></td>
           <td class="mono">{{ d.device_id[:8] }}…</td>
+          <td>{{ d.platform or "—" }}</td>
           <td>{{ d.version }}</td>
-          <td><span class="role role-{{ d.role }}">{{ d.role }}</span></td>
+          <td><span class="role role-{{ d.role }}">{{ d.rank or d.role }}</span></td>
           <td>{{ d.last_seen_str }}</td>
           <td>
             {% if d.blocked %}
@@ -376,15 +430,28 @@ def admin_users_json():
     for device_id, device in rows[:500]:
         if not isinstance(device, dict):
             continue
+        last_seen = _timestamp(device.get("last_seen", 0))
+        online = _is_online(device)
+        rank = str(device.get("rank") or device.get("role") or "user").strip().lower()
+        if rank not in VALID_ROLES:
+            rank = "user"
         users.append({
             "id": str(device.get("device_id") or device_id),
-            "name": str(device.get("hostname") or "Unknown"),
-            "version": str(device.get("version") or ""),
-            "ip": str(device.get("ip") or ""),
-            "first_seen": device.get("first_seen", 0),
-            "last_seen": device.get("last_seen", 0),
+            "name": str(device.get("display_name") or device.get("hostname") or "Unknown")[:64],
+            "display_name": str(device.get("display_name") or device.get("username") or device.get("hostname") or "Unknown")[:64],
+            "username": str(device.get("username") or device.get("display_name") or device.get("hostname") or "Unknown")[:64],
+            "hostname": str(device.get("hostname") or "")[:64],
+            "platform": str(device.get("platform") or "")[:80],
+            "version": str(device.get("version") or "")[:32],
+            "ip": str(device.get("ip") or "")[:64],
+            "first_seen": _timestamp(device.get("first_seen", 0)),
+            "registered_at": _timestamp(device.get("registered_at", device.get("first_seen", 0))),
+            "last_seen": last_seen,
             "blocked": bool(device.get("blocked", False)),
-            "role": str(device.get("role") or "user"),
+            "role": rank,
+            "rank": rank,
+            "online": online,
+            "status": "online" if online else "offline",
         })
 
     return jsonify({"users": users, "admin_url": request.url_root.rstrip("/") + "/admin"})
@@ -405,7 +472,9 @@ def admin():
             if did in data["devices"]:
                 if action == "block": data["devices"][did]["blocked"] = True
                 elif action == "unblock": data["devices"][did]["blocked"] = False
-                elif action == "set_role" and new_role: data["devices"][did]["role"] = new_role
+                elif action == "set_role" and new_role in VALID_ROLES:
+                    data["devices"][did]["role"] = new_role
+                    data["devices"][did]["rank"] = new_role
                 _save(data)
 
     data = _load()
@@ -414,8 +483,11 @@ def admin():
     
     for d in devices:
         d["last_seen_str"] = _last_seen_str(d.get("last_seen", 0))
-        # If they haven't checked in for 45 seconds, they are offline.
-        d["status"] = "online" if (now - d.get("last_seen", 0)) < 45 else "offline"
+        d["role"] = str(d.get("role") or d.get("rank") or "user").lower()
+        d["rank"] = d["role"]
+        # Surface checks in about every 60 seconds. Use a 150-second grace window
+        # so ordinary scheduling jitter does not make connected users flicker offline.
+        d["status"] = "online" if _is_online(d, now) else "offline"
             
     devices.sort(key=lambda d: -d.get("last_seen", 0))
     

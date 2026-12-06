@@ -796,31 +796,6 @@ def admin_set_user_rank():
                     "updated_at": now})
 
 
-SELF_RANK_HTML = r"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Surface · Choose Your Rank</title>
-<style>
-:root{color-scheme:dark;--bg:#080a12;--panel:#111522;--border:#242b3e;--text:#edf0ff;--muted:#929bb5;--accent:#7567f8;--good:#38c995;--bad:#ff727e}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;padding:28px 16px;display:grid;place-items:center;background:radial-gradient(ellipse at 20% 0%,#1b1b3a 0,transparent 46%),var(--bg);color:var(--text);font:15px/1.5 Inter,Segoe UI,system-ui,sans-serif}
-.card{width:min(100%,520px);padding:28px;border:1px solid var(--border);border-radius:20px;background:rgba(17,21,34,.96);box-shadow:0 24px 80px #0008}
-.brand{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:#aaa4ff;font-weight:750}.title{margin:9px 0 4px;font-size:27px;letter-spacing:-.03em}.sub{margin:0 0 24px;color:var(--muted);font-size:13px}
-label{display:block;font-size:12px;font-weight:700;color:#c5cbe0;margin:16px 0 7px}input,select{width:100%;padding:12px 13px;border-radius:10px;border:1px solid var(--border);background:#090d18;color:var(--text);font:inherit;outline:none}input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px #7567f828}
-.hint{font-size:12px;line-height:1.55;color:var(--muted);margin:8px 0 16px}.hint code{color:#d5d1ff;overflow-wrap:anywhere}.buttons{display:flex;gap:10px;margin-top:18px}.buttons button{flex:1;border:0;border-radius:10px;padding:12px 14px;font:inherit;font-weight:750;cursor:pointer}.check{background:#272e43;color:#e6e9fb}.save{background:linear-gradient(135deg,#786cff,#574be0);color:#fff}.buttons button:disabled{opacity:.55;cursor:wait}.status{min-height:22px;margin:16px 0 0;font-size:13px;color:var(--muted);overflow-wrap:anywhere}.status.good{color:var(--good)}.status.bad{color:var(--bad)}.security{border-top:1px solid var(--border);padding-top:16px;margin-top:20px;color:#808aa5;font-size:11px;line-height:1.6}
-</style></head><body><main class="card"><div class="brand">Surface License Server</div><h1 class="title">Choose your rank</h1><p class="sub">Select the rank for your own registered Surface device.</p>
-<label for="session-token">This device's Surface session token</label><input id="session-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste chat_token from config.json">
-<p class="hint">On Windows, open <code>%APPDATA%\WebAnswer\config.json</code> and copy the value of <code>chat_token</code>. Keep this token private. It grants access to this device's session.</p>
-<label for="rank">Your rank</label><select id="rank"><option value="user">User</option><option value="admin">Admin</option><option value="codev">Co-dev</option><option value="owner">Owner</option></select>
-<div class="buttons"><button class="check" id="check" type="button" onclick="checkRank()">Check current rank</button><button class="save" id="save" type="button" onclick="saveRank()">Save my rank</button></div>
-<p class="status" id="status" role="status" aria-live="polite"></p>
-<div class="security">Rank changes apply only to the device authenticated by this session token. Anyone may choose any rank for their own device. Owner rank grants full Surface privileges. Do not share your session token.</div>
-</main><script>
-const tokenEl=document.getElementById('session-token'),rankEl=document.getElementById('rank'),statusEl=document.getElementById('status'),checkBtn=document.getElementById('check'),saveBtn=document.getElementById('save');
-function setStatus(text,kind){statusEl.textContent=text;statusEl.className='status '+(kind||'');}
-async function callRank(method,rank){const token=tokenEl.value.trim();if(token.length<24){throw new Error('Paste the chat_token value from this PC’s config.json first.');}const headers={'X-Chat-Token':token};const opts={method,headers};if(method==='POST'){headers['Content-Type']='application/json';opts.body=JSON.stringify({rank});}const response=await fetch('/rank/self.json',opts);const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data.error||`Request failed (HTTP ${response.status}).`);return data;}
-async function checkRank(){checkBtn.disabled=true;setStatus('Checking your Surface session…');try{const d=await callRank('GET');const role=String(d.rank||d.role||'user').toLowerCase();if(['user','admin','codev','owner'].includes(role))rankEl.value=role;setStatus('Your current rank is '+(role==='codev'?'Co-dev':role.charAt(0).toUpperCase()+role.slice(1))+'.','good');}catch(e){setStatus(e.message||'Could not check the session.','bad');}finally{checkBtn.disabled=false;}}
-async function saveRank(){saveBtn.disabled=true;checkBtn.disabled=true;setStatus('Saving your rank…');try{const d=await callRank('POST',rankEl.value);const role=String(d.rank||d.role||rankEl.value).toLowerCase();setStatus('Saved. This device is now '+(role==='codev'?'Co-dev':role.charAt(0).toUpperCase()+role.slice(1))+'. Reopen Surface or refresh its account status to apply access changes.','good');}catch(e){setStatus(e.message||'Could not save your rank.','bad');}finally{saveBtn.disabled=false;checkBtn.disabled=false;}}
-</script></body></html>"""
-
 
 def _find_device_by_session_token(devices, token):
     """Resolve a device from its high-entropy per-device chat/session token.
@@ -842,12 +817,6 @@ def _find_device_by_session_token(devices, token):
             if len(matches) > 1:
                 return None
     return matches[0] if len(matches) == 1 else None
-
-
-@app.route("/rank", methods=["GET"])
-def self_rank_web_page():
-    """A small hosted web page so users can choose their own device rank."""
-    return render_template_string(SELF_RANK_HTML)
 
 
 @app.route("/rank/self.json", methods=["GET", "POST"])
@@ -1125,6 +1094,21 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
  .login h1{color:#5b5ef4;margin-bottom:20px}
  .err{color:#f87171;font-size:.85rem;margin-top:10px}
  .btn-login{background:#5b5ef4;color:#fff;border:none;padding:12px;border-radius:8px;width:100%;font-size:1rem;cursor:pointer;font-weight:600}
+
+ .rank-panel{width:100%;max-width:540px;margin:28px auto 22px;background:#12141f;border:1px solid #292e43;border-radius:16px;padding:22px;box-sizing:border-box;box-shadow:0 16px 48px #0005}
+ .rank-panel h2{margin:0 0 5px;color:#fff;font-size:1.15rem}
+ .rank-panel .rank-sub{margin:0 0 16px;color:#8f98b2;font-size:.82rem;line-height:1.5}
+ .rank-panel label{display:block;color:#b9c0d5;font-size:.78rem;font-weight:650;margin:12px 0 6px}
+ .rank-panel input,.rank-panel select{width:100%;box-sizing:border-box;background:#0b0e18;color:#fff;border:1px solid #30364d;border-radius:8px;padding:11px 12px;font-size:.9rem;outline:none}
+ .rank-panel input:focus,.rank-panel select:focus{border-color:#7167ee;box-shadow:0 0 0 3px #7167ee22}
+ .rank-buttons{display:flex;gap:9px;margin-top:13px}
+ .rank-buttons button{flex:1;border:0;border-radius:8px;padding:10px 12px;font-weight:700;cursor:pointer}
+ .rank-check{background:#282f45;color:#e5e9fa}
+ .rank-save{background:#5b5ef4;color:#fff}
+ .rank-buttons button:disabled{opacity:.55;cursor:wait}
+ .rank-status{min-height:20px;margin:12px 0 0;font-size:.8rem;color:#8f98b2;overflow-wrap:anywhere}
+ .rank-status.good{color:#38c995}.rank-status.bad{color:#ff727e}
+ .rank-hint{margin:8px 0 0;color:#78829d;font-size:.72rem;line-height:1.5}
  
  .topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
  .topbar .actions a{color:#7a7f9a;text-decoration:none;font-size:.9rem;margin-left:20px;transition:color .15s}
@@ -1139,6 +1123,63 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
  select.role-select{background:#0d0f18;color:#fff;border:1px solid #1e2130;padding:6px 10px;border-radius:6px;font-size:.8rem;cursor:pointer;margin-right:8px}
 </style>
 <script>
+  // Self-service rank selector lives on this main /admin page. The session
+  // token is sent only in a request header and is never placed in the URL.
+  function setSelfRankStatus(message, kind) {
+    const status = document.getElementById("self-rank-status");
+    status.textContent = message;
+    status.className = "rank-status " + (kind || "");
+  }
+  async function callSelfRank(method, selectedRank) {
+    const token = document.getElementById("self-rank-token").value.trim();
+    if (token.length < 24) throw new Error("Paste the chat_token value from this PC's config.json first.");
+    const headers = {"X-Chat-Token": token};
+    const options = {method, headers};
+    if (method === "POST") {
+      headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify({rank: selectedRank});
+    }
+    const response = await fetch("/rank/self.json", options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
+    return data;
+  }
+  async function checkSelfRank() {
+    const checkButton = document.getElementById("self-rank-check");
+    checkButton.disabled = true;
+    setSelfRankStatus("Checking this Surface device…");
+    try {
+      const data = await callSelfRank("GET");
+      const rank = String(data.rank || data.role || "user").toLowerCase();
+      if (["user", "admin", "codev", "owner"].includes(rank)) {
+        document.getElementById("self-rank-value").value = rank;
+      }
+      setSelfRankStatus("Current rank: " + (rank === "codev" ? "Co-dev" : rank.charAt(0).toUpperCase() + rank.slice(1)) + ".", "good");
+    } catch (error) {
+      setSelfRankStatus(error.message || "Could not check the current rank.", "bad");
+    } finally {
+      checkButton.disabled = false;
+    }
+  }
+  async function saveSelfRank() {
+    const saveButton = document.getElementById("self-rank-save");
+    const checkButton = document.getElementById("self-rank-check");
+    saveButton.disabled = true;
+    checkButton.disabled = true;
+    setSelfRankStatus("Saving your rank…");
+    try {
+      const selected = document.getElementById("self-rank-value").value;
+      const data = await callSelfRank("POST", selected);
+      const rank = String(data.rank || data.role || selected).toLowerCase();
+      setSelfRankStatus("Saved. This device is now " + (rank === "codev" ? "Co-dev" : rank.charAt(0).toUpperCase() + rank.slice(1)) + ". Reopen Surface or refresh its account status to apply access.", "good");
+    } catch (error) {
+      setSelfRankStatus(error.message || "Could not save the selected rank.", "bad");
+    } finally {
+      saveButton.disabled = false;
+      checkButton.disabled = false;
+    }
+  }
+
   // Smooth auto-refresh every 15 seconds
   setInterval(function() {
     // Append the password so the server doesn't return the login page!
@@ -1156,6 +1197,25 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
   }, 15000);
 </script>
 </head><body>
+<section class="rank-panel" aria-labelledby="self-rank-heading">
+  <h2 id="self-rank-heading">Choose your own Surface rank</h2>
+  <p class="rank-sub">This changes the rank of the device authenticated by your Surface session token. It does not change other users.</p>
+  <label for="self-rank-token">This device's session token</label>
+  <input id="self-rank-token" type="password" autocomplete="off" spellcheck="false" placeholder="Paste chat_token from this PC's config.json">
+  <p class="rank-hint">On Windows, open %APPDATA%\WebAnswer\config.json and copy the value of <code>chat_token</code>. Keep it private.</p>
+  <label for="self-rank-value">Select your rank</label>
+  <select id="self-rank-value">
+    <option value="user">User</option>
+    <option value="admin">Admin</option>
+    <option value="codev">Co-dev</option>
+    <option value="owner">Owner</option>
+  </select>
+  <div class="rank-buttons">
+    <button class="rank-check" id="self-rank-check" type="button" onclick="checkSelfRank()">Check current rank</button>
+    <button class="rank-save" id="self-rank-save" type="button" onclick="saveSelfRank()">Save my rank</button>
+  </div>
+  <p class="rank-status" id="self-rank-status" role="status" aria-live="polite"></p>
+</section>
 {% if not authed %}
   <div class="login">
     <h1>Admin Login</h1>
@@ -1170,7 +1230,6 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
     <div class="topbar">
       <h1>Surface Dashboard</h1>
       <div class="actions">
-        <a href="/rank">Choose my rank</a>
         <a href="/admin?p={{ password }}">↻ Refresh</a>
         <a href="/admin">Log out</a>
       </div>
@@ -1345,5 +1404,5 @@ def admin():
 
 if __name__ == "__main__":
     print(f"🛡  License server on http://localhost:{PORT}")
-    print(f"    Admin page:  http://localhost:{PORT}/admin")
+    print(f"    Admin page and self-rank selector:  http://localhost:{PORT}/admin")
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", PORT)), debug=False)

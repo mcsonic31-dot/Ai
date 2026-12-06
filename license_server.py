@@ -1,5 +1,5 @@
 """
-WebAnswer license server — block/unblock, roles, and live online/offline status.
+Surface license server — block/unblock, roles, and live online/offline status.
 """
 
 from flask import Flask, request, jsonify, render_template_string, send_from_directory
@@ -81,7 +81,7 @@ def _last_seen_str(ts):
 
 # ── Admin UI ─────────────────────────────────────────────────────────────────
 ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
-<title>WebAnswer Admin</title>
+<title>Surface Admin</title>
 <link rel="icon" type="image/png" href="/icon.png">
 <style>
  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
@@ -153,7 +153,7 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
 {% else %}
   <div class="container">
     <div class="topbar">
-      <h1>WebAnswer Dashboard</h1>
+      <h1>Surface Dashboard</h1>
       <div class="actions">
         <a href="/admin?p={{ password }}">↻ Refresh</a>
         <a href="/admin">Log out</a>
@@ -223,6 +223,51 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
   </div>
 {% endif %}
 </body></html>"""
+
+
+@app.route("/admin/users.json", methods=["GET"])
+def admin_users_json():
+    """Return the read-only user list requested by the Surface desktop app.
+
+    The admin password is accepted only in the X-Admin-Password header; it is
+    never placed in the URL or returned in the response.
+    """
+    supplied = request.headers.get("X-Admin-Password", "")
+    expected = str(ADMIN_PASSWORD or "")
+    if not expected or not hmac.compare_digest(str(supplied).encode("utf-8"), expected.encode("utf-8")):
+        return jsonify({"error": "Unauthorized. Check the license-server admin password."}), 401
+
+    with _DB_LOCK:
+        data = _load()
+        devices = data.get("devices", {}) if isinstance(data, dict) else {}
+        if not isinstance(devices, dict):
+            devices = {}
+        rows = list(devices.items())
+
+    def _last_seen_value(item):
+        device = item[1]
+        try:
+            return float(device.get("last_seen", 0) or 0) if isinstance(device, dict) else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    rows.sort(key=_last_seen_value, reverse=True)
+    users = []
+    for device_id, device in rows[:500]:
+        if not isinstance(device, dict):
+            continue
+        users.append({
+            "id": str(device.get("device_id") or device_id),
+            "name": str(device.get("hostname") or "Unknown"),
+            "version": str(device.get("version") or ""),
+            "ip": str(device.get("ip") or ""),
+            "first_seen": device.get("first_seen", 0),
+            "last_seen": device.get("last_seen", 0),
+            "blocked": bool(device.get("blocked", False)),
+            "role": str(device.get("role") or "user"),
+        })
+
+    return jsonify({"users": users, "admin_url": request.url_root.rstrip("/") + "/admin"})
 
 @app.route("/admin", methods=["GET", "POST"])
 def admin():

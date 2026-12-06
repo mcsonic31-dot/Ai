@@ -12,6 +12,7 @@ import threading
 import secrets
 import shutil
 import tempfile
+import ipaddress
 from datetime import datetime, timezone
 
 ADMIN_PASSWORD = os.environ.get("WA_ADMIN_PASSWORD", "admin123")   # ← change this!
@@ -49,6 +50,7 @@ else:
 MONGODB_DB_NAME = (os.environ.get("MONGODB_DB") or os.environ.get("MONGO_DATABASE") or "SurfaceDB").strip() or "SurfaceDB"
 MONGODB_COLLECTION_NAME = (os.environ.get("MONGODB_COLLECTION") or "license_state").strip() or "license_state"
 MONGODB_CHAT_COLLECTION_NAME = (os.environ.get("MONGODB_CHAT_COLLECTION") or "chat_history").strip() or "chat_history"
+IP_HISTORY_LIMIT = 20  # Keep a bounded history of distinct client IP addresses per device.
 _MONGO_CLIENT = None
 _MONGO_CLIENT_URI = None
 _MONGO_CLIENT_LOCK = threading.Lock()
@@ -198,6 +200,30 @@ def _normalize_database_data(data):
         device.setdefault("platform", "")
         device.setdefault("version", "")
         device.setdefault("ip", "")
+        device.setdefault("first_ip", device.get("ip", ""))
+        device.setdefault("last_ip", device.get("ip", ""))
+        device.setdefault("ip_updated_at", device.get("last_seen", 0))
+        history = device.get("ip_history", [])
+        if not isinstance(history, list):
+            history = []
+        # Retain only well-formed, bounded IP audit entries from older records.
+        clean_history = []
+        for entry in history[-IP_HISTORY_LIMIT:]:
+            if not isinstance(entry, dict):
+                continue
+            ip_value = str(entry.get("ip") or "").strip()
+            try:
+                ip_value = str(ipaddress.ip_address(ip_value))
+            except ValueError:
+                continue
+            clean_history.append({
+                "ip": ip_value,
+                "first_seen": _timestamp(entry.get("first_seen", 0)),
+                "last_seen": _timestamp(entry.get("last_seen", entry.get("first_seen", 0))),
+                "count": max(1, int(entry.get("count", 1) or 1)),
+            })
+        device["ip_history"] = clean_history
+        device.setdefault("user_agent", "")
         device.setdefault("first_seen", device.get("registered_at", 0))
         device.setdefault("registered_at", device.get("first_seen", 0))
         device.setdefault("last_seen", 0)
@@ -377,6 +403,62 @@ def _timestamp(value):
         return 0.0
 
 
+def _request_client_ip():
+    """Return the normalized client IP reported by the hosting proxy/request.
+
+    Render and other reverse proxies commonly provide X-Forwarded-For. The
+    first valid address is used, falling back to REMOTE_ADDR. IPs are metadata,
+    not authentication: clients may be able to influence forwarded headers on
+    deployments that do not sanitize them at the proxy layer.
+    """
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    candidates = [part.strip() for part in str(forwarded).split(",") if part.strip()]
+    remote = str(request.remote_addr or "").strip()
+    if remote:
+        candidates.append(remote)
+    for candidate in candidates:
+        # Remove IPv6 brackets and optional IPv4-mapped IPv6 representation is
+        # retained in canonical form by ipaddress.
+        candidate = candidate.strip().strip("[]")
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            continue
+    return ""
+
+
+def _record_device_ip(device, ip, now):
+    """Persist the current IP plus a bounded history of IP changes per device."""
+    if not isinstance(device, dict) or not ip:
+        return
+    try:
+        normalized_ip = str(ipaddress.ip_address(str(ip).strip()))
+    except ValueError:
+        return
+
+    current_ip = str(device.get("ip") or device.get("last_ip") or "").strip()
+    if not device.get("first_ip"):
+        device["first_ip"] = normalized_ip
+
+    history = device.get("ip_history")
+    if not isinstance(history, list):
+        history = []
+    if history and isinstance(history[-1], dict) and history[-1].get("ip") == normalized_ip:
+        history[-1]["last_seen"] = now
+        history[-1]["count"] = max(1, int(history[-1].get("count", 1) or 1)) + 1
+    else:
+        history.append({
+            "ip": normalized_ip,
+            "first_seen": now,
+            "last_seen": now,
+            "count": 1,
+        })
+    device["ip_history"] = history[-IP_HISTORY_LIMIT:]
+    device["ip"] = normalized_ip
+    device["last_ip"] = normalized_ip
+    device["ip_updated_at"] = now
+
+
 def _is_online(device, now=None):
     now = time.time() if now is None else now
     if isinstance(device, dict) and device.get("session_active") is False:
@@ -502,7 +584,8 @@ def checkin():
         return jsonify({"allowed": False, "error": "bad device_id"}), 400
 
     now = time.time()
-    ip = (request.headers.get("X-Forwarded-For", request.remote_addr) or "").split(",")[0].strip()
+    ip = _request_client_ip()
+    user_agent = str(request.headers.get("User-Agent", "") or "")[:256]
     hostname = str(body.get("hostname", ""))[:64]
     display_name = str(body.get("display_name") or body.get("username") or hostname or "Unknown")[:64]
     version = str(body.get("version", ""))[:32]
@@ -517,7 +600,9 @@ def checkin():
             dev = {
                 "device_id": did, "hostname": hostname, "display_name": display_name,
                 "username": display_name, "version": version, "platform": platform_name,
-                "ip": ip, "first_seen": now, "registered_at": now, "last_seen": now,
+                "ip": "", "first_ip": "", "last_ip": "", "ip_history": [],
+                "user_agent": user_agent,
+                "first_seen": now, "registered_at": now, "last_seen": now,
                 "session_active": True,
                 "blocked": False, "role": "user", "rank": "user",
                 "subscription_plan": DEFAULT_NEW_DEVICE_SUBSCRIPTION_PLAN,
@@ -526,6 +611,7 @@ def checkin():
                 "chat_token": secrets.token_urlsafe(32),
             }
             data["devices"][did] = dev
+            _record_device_ip(dev, ip, now)
             saved_token = ""
         else:
             saved_token = str(dev.get("chat_token", "") or "")
@@ -546,7 +632,9 @@ def checkin():
                 dev["version"] = version
             if platform_name:
                 dev["platform"] = platform_name
-            dev["ip"] = ip
+            _record_device_ip(dev, ip, now)
+            if user_agent:
+                dev["user_agent"] = user_agent
             dev.setdefault("first_seen", now)
             dev.setdefault("registered_at", dev.get("first_seen", now))
             role = str(dev.get("role") or dev.get("rank") or "user").strip().lower()
@@ -570,6 +658,7 @@ def checkin():
         return_token = newly_registered or not saved_token or token_proven
 
     response = {"allowed": allowed, "role": user_role, "rank": user_role,
+                "self_rank_enabled": True,
                 "subscription_plan": subscription_plan, "plan": subscription_plan,
                 "subscription_status": "active" if subscription_plan in VALID_SUBSCRIPTION_PLANS or user_role in {"owner", "codev"} else "inactive"}
     if return_token and current_token:
@@ -737,6 +826,10 @@ def set_own_rank():
         if device.get("blocked", False):
             return jsonify({"error": "This device is blocked and cannot change its rank."}), 403
         now = time.time()
+        _record_device_ip(device, _request_client_ip(), now)
+        current_agent = str(request.headers.get("User-Agent", "") or "")[:256]
+        if current_agent:
+            device["user_agent"] = current_agent
         device["role"] = new_role
         device["rank"] = new_role
         device["rank_updated_at"] = now
@@ -746,6 +839,7 @@ def set_own_rank():
         _save(data)
 
     return jsonify({"ok": True, "device_id": did, "rank": new_role, "role": new_role,
+                    "self_rank_enabled": True,
                     "subscription_status": device["subscription_status"], "updated_at": now})
 
 
@@ -1007,17 +1101,18 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
         <p>Blocked Users</p>
       </div>
       <div class="stat-card" style="margin-left:auto; display:flex; align-items:center;">
-        <span style="color:#7a7f9a; font-size:0.9rem;">Auto-refreshing every 15s</span>
+        <span style="color:#7a7f9a; font-size:0.9rem;">Auto-refreshing every 15s · IP history retained (last {{ ip_history_limit }} changes)</span>
       </div>
     </div>
 
     <table>
-      <thead><tr><th>Username / Device</th><th>Device ID</th><th>Platform</th><th>Version</th><th>Rank</th><th>Last seen</th><th>Status</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Username / Device</th><th>Device ID</th><th>IP Address</th><th>Platform</th><th>Version</th><th>Rank</th><th>Last seen</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody>
       {% for d in devices %}
         <tr>
           <td><strong>{{ d.display_name or d.hostname or "Unknown" }}</strong></td>
           <td class="mono">{{ d.device_id[:8] }}…</td>
+          <td class="mono" title="First IP: {{ d.first_ip or 'unknown' }}; IP changes recorded: {{ d.ip_history|length }}">{{ d.ip or "—" }}</td>
           <td>{{ d.platform or "—" }}</td>
           <td>{{ d.version }}</td>
           <td><span class="role role-{{ d.role }}">{{ d.rank or d.role }}</span></td>
@@ -1097,7 +1192,20 @@ def admin_users_json():
             "hostname": str(device.get("hostname") or "")[:64],
             "platform": str(device.get("platform") or "")[:80],
             "version": str(device.get("version") or "")[:32],
-            "ip": str(device.get("ip") or "")[:64],
+            "ip": str(device.get("ip") or device.get("last_ip") or "")[:64],
+            "first_ip": str(device.get("first_ip") or "")[:64],
+            "ip_updated_at": _timestamp(device.get("ip_updated_at", 0)),
+            "ip_history": [
+                {
+                    "ip": str(item.get("ip") or "")[:64],
+                    "first_seen": _timestamp(item.get("first_seen", 0)),
+                    "last_seen": _timestamp(item.get("last_seen", 0)),
+                    "count": max(1, int(item.get("count", 1) or 1)),
+                }
+                for item in (device.get("ip_history", []) if isinstance(device.get("ip_history"), list) else [])[-IP_HISTORY_LIMIT:]
+                if isinstance(item, dict)
+            ],
+            "user_agent": str(device.get("user_agent") or "")[:256],
             "first_seen": _timestamp(device.get("first_seen", 0)),
             "registered_at": _timestamp(device.get("registered_at", device.get("first_seen", 0))),
             "last_seen": last_seen,
@@ -1147,6 +1255,7 @@ def admin():
     
     return render_template_string(ADMIN_HTML, authed=authed, wrong=wrong,
                                   devices=devices, blocked=sum(1 for d in devices if d.get("blocked")),
+                                  ip_history_limit=IP_HISTORY_LIMIT,
                                   password=pw if authed else "")
 
 if __name__ == "__main__":

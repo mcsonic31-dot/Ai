@@ -658,7 +658,7 @@ def checkin():
         return_token = newly_registered or not saved_token or token_proven
 
     response = {"allowed": allowed, "role": user_role, "rank": user_role,
-                "self_rank_enabled": True,
+                "self_rank_enabled": False,
                 "subscription_plan": subscription_plan, "plan": subscription_plan,
                 "subscription_status": "active" if subscription_plan in VALID_SUBSCRIPTION_PLANS or user_role in {"owner", "codev"} else "inactive"}
     if return_token and current_token:
@@ -821,79 +821,52 @@ def _find_device_by_session_token(devices, token):
 
 @app.route("/rank/self.json", methods=["GET", "POST"])
 def set_own_rank():
-    """Allow any authenticated, unblocked device to choose its own Surface rank.
+    """Read the current device rank, but never allow self-promotion.
 
-    This is intentionally self-service: User, Admin, Co-dev, and Owner all have
-    the same ability to set the rank of their currently authenticated device.
-    It does not permit changing another device's rank.
+    Rank changes must be made by an existing Owner through the Owner-only
+    management endpoints or the protected web dashboard.
     """
+    if request.method == "POST":
+        return jsonify({
+            "error": "Self-service rank changes are disabled. Only an Owner can assign ranks."
+        }), 403
+
     did = str(request.headers.get("X-Device-ID", "")).strip()
     token = str(request.headers.get("X-Chat-Token", "")).strip()
     if not token:
-        return jsonify({"error": "Enter the Surface session token from this PC's config.json file."}), 401
+        return jsonify({"error": "A valid Surface session is required."}), 401
     if len(token) > 200:
         return jsonify({"error": "Invalid Surface session token."}), 401
-
-    body = request.get_json(silent=True) or {}
-    if request.method == "POST":
-        if not isinstance(body, dict):
-            return jsonify({"error": "A JSON object is required."}), 400
-        new_role = str(body.get("rank") or body.get("role") or "").strip().lower()
-        if new_role not in VALID_ROLES:
-            return jsonify({"error": "Choose User, Admin, Co-dev, or Owner."}), 400
-    else:
-        new_role = ""
 
     with _DB_LOCK:
         data = _load()
         devices = data.get("devices", {})
-        # The Surface desktop client sends both headers. The hosted web page
-        # sends only the secret session token and the server resolves its device.
         if did:
             if len(did) > 64:
                 return jsonify({"error": "Invalid Surface device ID."}), 400
             canonical_id = _resolve_device_key(devices, did)
-            if not canonical_id:
-                return jsonify({"error": "This device is not registered with Surface."}), 404
         else:
             canonical_id = _find_device_by_session_token(devices, token)
-            if not canonical_id:
-                return jsonify({"error": "That session token was not found. Copy the chat_token value from this PC's config.json and try again."}), 401
+        if not canonical_id:
+            return jsonify({"error": "This device session was not found."}), 404
 
         device = devices.get(canonical_id)
         if not isinstance(device, dict):
             return jsonify({"error": "This device is not registered with Surface."}), 404
         saved_token = str(device.get("chat_token", ""))
         if not saved_token or not hmac.compare_digest(token.encode("utf-8"), saved_token.encode("utf-8")):
-            return jsonify({"error": "Invalid Surface session token. Use the token from the same PC."}), 401
+            return jsonify({"error": "Invalid Surface session token."}), 401
         if device.get("blocked", False):
-            return jsonify({"error": "This device is blocked and cannot change its rank."}), 403
-
-        if request.method == "GET":
-            return jsonify({
-                "ok": True,
-                "device_id": canonical_id,
-                "rank": str(device.get("role") or device.get("rank") or "user").lower(),
-                "role": str(device.get("role") or device.get("rank") or "user").lower(),
-                "subscription_plan": str(device.get("subscription_plan") or device.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN),
-            })
-
-        now = time.time()
-        _record_device_ip(device, _request_client_ip(), now)
-        current_agent = str(request.headers.get("User-Agent", "") or "")[:256]
-        if current_agent:
-            device["user_agent"] = current_agent
-        device["role"] = new_role
-        device["rank"] = new_role
-        device["rank_updated_at"] = now
-        device["rank_updated_by"] = canonical_id
-        plan = str(device.get("subscription_plan") or device.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN).strip().lower()
-        device["subscription_status"] = "active" if plan in VALID_SUBSCRIPTION_PLANS or new_role in {"owner", "codev"} else "inactive"
-        _save(data)
-
-    return jsonify({"ok": True, "device_id": canonical_id, "rank": new_role, "role": new_role,
-                    "self_rank_enabled": True,
-                    "subscription_status": device["subscription_status"], "updated_at": now})
+            return jsonify({"error": "This device is blocked."}), 403
+        current_role = str(device.get("role") or device.get("rank") or "user").lower()
+        return jsonify({
+            "ok": True,
+            "device_id": canonical_id,
+            "rank": current_role,
+            "role": current_role,
+            "subscription_plan": str(device.get("subscription_plan") or device.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN),
+            "self_rank_enabled": False,
+        })
 
 
 # ── Shared community chat ────────────────────────────────────────────────────
@@ -1098,6 +1071,8 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
  .search-input{width:100%;padding-left:36px}.search-input:focus,.filter-select:focus{border-color:#8378ff;box-shadow:0 0 0 3px rgba(116,103,240,.14)}
  .filter-select{min-width:138px;cursor:pointer}
  .result-count{font-size:.77rem;color:var(--muted);margin-left:auto;white-space:nowrap}
+ .owner-picker-label{font-size:.73rem;font-weight:750;color:#b9c5d9;white-space:nowrap}
+ .owner-bootstrap-label{font-size:.74rem;font-weight:800;color:#f6c978;background:rgba(245,158,11,.09);border:1px solid rgba(245,158,11,.25);padding:9px 11px;border-radius:9px;white-space:nowrap}
  .table-wrap{width:100%;overflow-x:auto}
  table{width:100%;min-width:1120px;border-collapse:separate;border-spacing:0;font-size:.8rem;background:transparent}
  th,td{text-align:left;padding:14px 15px;border-bottom:1px solid rgba(152,165,189,.12);vertical-align:middle}
@@ -1156,6 +1131,14 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
   document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('deviceSearch')?.addEventListener('input', filterDevices);
     document.getElementById('statusFilter')?.addEventListener('change', filterDevices);
+    // Delegated handler survives the 15-second table refresh, which replaces rows.
+    document.addEventListener('submit', function(event) {
+      const form = event.target;
+      if (!form || !form.matches || !form.matches('.device-rank-form')) return;
+      const ownerPicker = document.getElementById('actingOwnerDevice');
+      const ownerField = form.querySelector('.owner-device-id-field');
+      if (ownerField) ownerField.value = ownerPicker?.value || '';
+    }, true);
     filterDevices();
     setInterval(function() {
       const currentPw = "{{ password }}";
@@ -1169,6 +1152,16 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
           if (newTbody && currentTbody) {
             currentTbody.innerHTML = newTbody.innerHTML;
             filterDevices();
+          }
+          const newOwnerPicker = doc.querySelector('#actingOwnerDevice');
+          const currentOwnerPicker = document.querySelector('#actingOwnerDevice');
+          if (newOwnerPicker && currentOwnerPicker) {
+            const priorValue = currentOwnerPicker.value;
+            currentOwnerPicker.innerHTML = newOwnerPicker.innerHTML;
+            currentOwnerPicker.disabled = newOwnerPicker.disabled;
+            if (Array.from(currentOwnerPicker.options).some(option => option.value === priorValue)) {
+              currentOwnerPicker.value = priorValue;
+            }
           }
         })
         .catch(e => console.log('Auto-refresh error:', e));
@@ -1211,8 +1204,23 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
         <div><h2>Registered devices</h2><p>View device details and manage each device's rank and access.</p></div>
         <p>Auto-refresh: every 15 seconds</p>
       </div>
-      <p class="rank-hint">To change your own rank, find your device by its name, device ID or IP address. Choose <strong>User</strong>, <strong>Admin</strong>, <strong>Co-dev</strong> or <strong>Owner</strong>, then select <strong>Save rank</strong>. This uses your existing admin-page login; no Surface chat key is required.</p>
+      {% if not owner_exists %}
+        <p class="rank-hint">No Owner is currently registered. Use this protected admin dashboard to assign the <strong>first Owner</strong> once. After the first Owner is set, only an online, unblocked Owner device can authorize rank changes.</p>
+      {% elif owner_devices %}
+        <p class="rank-hint">Only an <strong>online Owner device</strong> can authorize rank changes. Choose the Owner device below, then change another device's rank. Self-promotion is disabled. No chat key is required on this page; the dashboard password and Owner-device check are used.</p>
+      {% else %}
+        <p class="rank-hint">An Owner exists, but no unblocked Owner device is currently online. Open Surface on an Owner device, wait for it to check in, then refresh this page before changing ranks.</p>
+      {% endif %}
       <div class="section-tools">
+        {% if owner_exists %}
+          <label class="owner-picker-label" for="actingOwnerDevice">Authorize as Owner</label>
+          <select id="actingOwnerDevice" class="filter-select" aria-label="Choose an online Owner device" {% if not owner_devices %}disabled{% endif %}>
+            {% for owner in owner_devices %}<option value="{{ owner.device_id }}">{{ owner.label }}</option>{% endfor %}
+            {% if not owner_devices %}<option value="">No online Owner device</option>{% endif %}
+          </select>
+        {% else %}
+          <span class="owner-bootstrap-label">First Owner setup · one-time</span>
+        {% endif %}
         <div class="search-wrap"><input id="deviceSearch" class="search-input" type="search" placeholder="Search name, device ID, IP, platform or rank…" aria-label="Search devices"></div>
         <select id="statusFilter" class="filter-select" aria-label="Filter by connection status">
           <option value="all">All devices</option><option value="online">Online</option><option value="offline">Offline</option><option value="blocked">Blocked</option>
@@ -1236,13 +1244,18 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
                   <form method="post" class="device-rank-form">
                     <input type="hidden" name="did" value="{{ d.device_id }}">
                     <input type="hidden" name="p" value="{{ password }}">
+                    <input type="hidden" name="owner_device_id" value="" class="owner-device-id-field">
                     <select class="role-select" name="new_role" aria-label="Set rank for {{ d.display_name or d.hostname or 'this device' }}">
-                      <option value="user" {% if d.role == 'user' %}selected{% endif %}>User</option>
-                      <option value="admin" {% if d.role == 'admin' %}selected{% endif %}>Admin</option>
-                      <option value="codev" {% if d.role == 'codev' %}selected{% endif %}>Co-dev</option>
-                      <option value="owner" {% if d.role == 'owner' %}selected{% endif %}>Owner</option>
+                      {% if owner_exists %}
+                        <option value="user" {% if d.role == 'user' %}selected{% endif %}>User</option>
+                        <option value="admin" {% if d.role == 'admin' %}selected{% endif %}>Admin</option>
+                        <option value="codev" {% if d.role == 'codev' %}selected{% endif %}>Co-dev</option>
+                        <option value="owner" {% if d.role == 'owner' %}selected{% endif %}>Owner</option>
+                      {% else %}
+                        <option value="owner">Owner (first setup)</option>
+                      {% endif %}
                     </select>
-                    <button class="b rank-save-inline" name="action" value="set_role">Save</button>
+                    <button class="b rank-save-inline" name="action" value="set_role" {% if owner_exists and not owner_devices %}disabled title="An Owner device must be online first"{% endif %}>{% if owner_exists %}Save{% else %}Set first Owner{% endif %}</button>
                   </form>
                 </div>
               </td>
@@ -1370,18 +1383,59 @@ def admin():
                     notice = "That device could not be found. Refresh the device list and try again."
                     notice_kind = "error"
                 else:
-                    now = time.time()
-                    target["device_id"] = canonical_id
-                    target["role"] = new_role
-                    target["rank"] = new_role
-                    target["rank_updated_at"] = now
-                    target["rank_updated_by"] = "admin_dashboard"
-                    plan = str(target.get("subscription_plan") or target.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN).strip().lower()
-                    target["subscription_status"] = "active" if plan in VALID_SUBSCRIPTION_PLANS or new_role in {"owner", "codev"} else "inactive"
-                    _save(data)
-                    device_name = str(target.get("display_name") or target.get("hostname") or canonical_id)[:64]
-                    label = "Co-dev" if new_role == "codev" else new_role.title()
-                    notice = f"Saved: {device_name} is now {label}."
+                    owner_records = [
+                        (str(key), value) for key, value in devices.items()
+                        if isinstance(value, dict)
+                        and str(value.get("role") or value.get("rank") or "user").strip().lower() == "owner"
+                    ]
+                    if not owner_records:
+                        # One-time bootstrap: the protected dashboard password can
+                        # nominate the first Owner only when no Owner exists yet.
+                        if new_role != "owner":
+                            notice = "No Owner exists yet. The first rank assignment must create the initial Owner."
+                            notice_kind = "error"
+                        elif target.get("blocked", False) or target.get("session_active") is False or not _is_online(target):
+                            notice = "To create the first Owner, select an unblocked device that is currently online in Surface."
+                            notice_kind = "error"
+                        else:
+                            now = time.time()
+                            target["device_id"] = canonical_id
+                            target["role"] = "owner"
+                            target["rank"] = "owner"
+                            target["rank_updated_at"] = now
+                            target["rank_updated_by"] = "initial_owner_bootstrap"
+                            plan = str(target.get("subscription_plan") or target.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN).strip().lower()
+                            target["subscription_status"] = "active" if plan in VALID_SUBSCRIPTION_PLANS or target["role"] in {"owner", "codev"} else "inactive"
+                            _save(data)
+                            device_name = str(target.get("display_name") or target.get("hostname") or canonical_id)[:64]
+                            notice = f"First Owner created: {device_name} is now Owner. Future rank changes require an online Owner device."
+                    else:
+                        acting_owner_raw = str(request.form.get("owner_device_id", "")).strip()
+                        acting_owner_id = _resolve_device_key(devices, acting_owner_raw) if acting_owner_raw else None
+                        acting_owner = devices.get(acting_owner_id) if acting_owner_id else None
+                        acting_role = str((acting_owner or {}).get("role") or (acting_owner or {}).get("rank") or "user").strip().lower()
+                        if (not isinstance(acting_owner, dict) or acting_role != "owner"
+                                or acting_owner.get("blocked", False)
+                                or acting_owner.get("session_active") is False
+                                or not _is_online(acting_owner)):
+                            notice = "Rank changes require an existing, unblocked Owner device that is currently online. Open Surface on the Owner device and refresh this page."
+                            notice_kind = "error"
+                        elif canonical_id == acting_owner_id:
+                            notice = "You cannot change the authorizing Owner device's own rank. Use a different Owner device to change it."
+                            notice_kind = "error"
+                        else:
+                            now = time.time()
+                            target["device_id"] = canonical_id
+                            target["role"] = new_role
+                            target["rank"] = new_role
+                            target["rank_updated_at"] = now
+                            target["rank_updated_by"] = acting_owner_id
+                            plan = str(target.get("subscription_plan") or target.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN).strip().lower()
+                            target["subscription_status"] = "active" if plan in VALID_SUBSCRIPTION_PLANS or new_role in {"owner", "codev"} else "inactive"
+                            _save(data)
+                            device_name = str(target.get("display_name") or target.get("hostname") or canonical_id)[:64]
+                            label = "Co-dev" if new_role == "codev" else new_role.title()
+                            notice = f"Owner approved: {device_name} is now {label}."
             elif action in {"block", "unblock"} and isinstance(target, dict):
                 target["blocked"] = action == "block"
                 _save(data)
@@ -1410,11 +1464,22 @@ def admin():
 
     devices.sort(key=lambda d: -_timestamp(d.get("last_seen", 0)))
 
+    owner_exists = any(d.get("role") == "owner" for d in devices if isinstance(d, dict))
+    owner_devices = []
+    for d in devices:
+        if (isinstance(d, dict) and d.get("role") == "owner" and not d.get("blocked")
+                and d.get("session_active") is not False and _is_online(d, now)):
+            owner_devices.append({
+                "device_id": str(d.get("device_id") or ""),
+                "label": f"{str(d.get('display_name') or d.get('hostname') or 'Owner device')[:48]} · {str(d.get('device_id') or '')[:8]}",
+            })
+
     online_count = sum(1 for d in devices if d.get("status") == "online" and not d.get("blocked"))
     offline_count = sum(1 for d in devices if d.get("status") != "online" and not d.get("blocked"))
     return render_template_string(ADMIN_HTML, authed=authed, wrong=wrong,
                                   devices=devices, blocked=sum(1 for d in devices if d.get("blocked")),
                                   online_count=online_count, offline_count=offline_count,
+                                  owner_exists=owner_exists, owner_devices=owner_devices,
                                   ip_history_limit=IP_HISTORY_LIMIT,
                                   password=pw if authed else "", notice=notice,
                                   notice_kind=notice_kind)

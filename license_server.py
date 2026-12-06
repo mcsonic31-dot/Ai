@@ -5,6 +5,7 @@ Surface license server — roles, subscription plans, access control, and live p
 from flask import Flask, request, jsonify, render_template_string, send_from_directory
 import hmac
 import json
+import copy
 import os
 import time
 import threading
@@ -40,6 +41,17 @@ elif _data_dir:
     DB = os.path.join(os.path.abspath(os.path.expanduser(_data_dir)), "licenses.json")
 else:
     DB = _LEGACY_DB
+
+# When MONGODB_URI is configured, MongoDB becomes the authoritative shared
+# store. The URI is read only from the hosting environment; it is never bundled
+# into Surface source or returned by an API. Without it, local JSON remains the
+# development/backward-compatible backend.
+MONGODB_DB_NAME = (os.environ.get("MONGODB_DB") or os.environ.get("MONGO_DATABASE") or "SurfaceDB").strip() or "SurfaceDB"
+MONGODB_COLLECTION_NAME = (os.environ.get("MONGODB_COLLECTION") or "license_state").strip() or "license_state"
+MONGODB_CHAT_COLLECTION_NAME = (os.environ.get("MONGODB_CHAT_COLLECTION") or "chat_history").strip() or "chat_history"
+_MONGO_CLIENT = None
+_MONGO_CLIENT_URI = None
+_MONGO_CLIENT_LOCK = threading.Lock()
 
 
 class LicenseDatabaseError(RuntimeError):
@@ -107,8 +119,8 @@ def _migrate_legacy_database_if_needed():
         ) from exc
 
 
-def _load():
-    """Load the existing license database without silently replacing damaged data.
+def _load_json_database():
+    """Load the existing JSON license database without silently replacing damaged data.
 
     If the primary JSON file is missing or corrupt, a valid .bak copy is restored.
     An unreadable database with no valid backup raises an error rather than
@@ -153,6 +165,15 @@ def _load():
     else:
         data = {}
 
+    return _normalize_database_data(data)
+
+
+
+def _normalize_database_data(data):
+    """Normalize legacy and current records without dropping unrelated fields."""
+    if not isinstance(data, dict):
+        raise LicenseDatabaseError("the license database root must be an object")
+
     # Keep old license databases compatible while preserving all existing data.
     data.setdefault("devices", {})
     data.setdefault("messages", [])
@@ -192,6 +213,163 @@ def _load():
     return data
 
 
+def _mongodb_is_enabled():
+    return bool((os.environ.get("MONGODB_URI") or os.environ.get("MONGO_URI") or "").strip())
+
+
+def _mongo_collection():
+    """Return the shared MongoDB collection, creating a reusable client lazily."""
+    global _MONGO_CLIENT, _MONGO_CLIENT_URI
+    uri = (os.environ.get("MONGODB_URI") or os.environ.get("MONGO_URI") or "").strip()
+    if not uri:
+        raise LicenseDatabaseError("MONGODB_URI is not configured")
+    try:
+        with _MONGO_CLIENT_LOCK:
+            if _MONGO_CLIENT is None or _MONGO_CLIENT_URI != uri:
+                if _MONGO_CLIENT is not None:
+                    try:
+                        _MONGO_CLIENT.close()
+                    except Exception:
+                        pass
+                try:
+                    from pymongo import MongoClient
+                except ImportError as exc:
+                    raise LicenseDatabaseError(
+                        "MongoDB is configured but PyMongo is not installed. Add pymongo to the license-server requirements and redeploy."
+                    ) from exc
+                _MONGO_CLIENT = MongoClient(
+                    uri, serverSelectionTimeoutMS=10000, connectTimeoutMS=10000,
+                    socketTimeoutMS=20000, appname="SurfaceLicenseServer",
+                )
+                _MONGO_CLIENT_URI = uri
+            return _MONGO_CLIENT[MONGODB_DB_NAME][MONGODB_COLLECTION_NAME]
+    except LicenseDatabaseError:
+        raise
+    except Exception as exc:
+        raise LicenseDatabaseError(f"could not initialize the MongoDB client: {exc}") from exc
+
+
+def _mongo_chat_collection():
+    """Return the separate message-history collection to avoid MongoDB's 16 MB document limit."""
+    uri = (os.environ.get("MONGODB_URI") or os.environ.get("MONGO_URI") or "").strip()
+    if not uri:
+        raise LicenseDatabaseError("MONGODB_URI is not configured")
+    # _mongo_collection initializes and validates the shared MongoClient.
+    _mongo_collection()
+    with _MONGO_CLIENT_LOCK:
+        return _MONGO_CLIENT[MONGODB_DB_NAME][MONGODB_CHAT_COLLECTION_NAME]
+
+
+def _load_mongo_database():
+    """Load shared account state and channel histories from separate MongoDB collections."""
+    try:
+        collection = _mongo_collection()
+        document = collection.find_one({"_id": "surface-license-state"})
+        if document is None:
+            # One-time import from JSON. The legacy file and backup are kept intact.
+            initial_data = _load_json_database()
+            _save_mongo_database(initial_data)
+            document = collection.find_one({"_id": "surface-license-state"})
+        if not isinstance(document, dict) or not isinstance(document.get("data"), dict):
+            raise LicenseDatabaseError(
+                "the MongoDB Surface state document is missing or malformed; existing cloud data was not replaced"
+            )
+
+        # Backward compatibility: older builds may have embedded chat history in
+        # the state document. Prefer the dedicated chat collection when present.
+        data = copy.deepcopy(document["data"])
+        chat_documents = list(_mongo_chat_collection().find({}))
+        stored_channels = {}
+        for item in chat_documents:
+            if not isinstance(item, dict):
+                continue
+            channel_id = str(item.get("_id") or "").strip()
+            if channel_id:
+                stored_channels[channel_id] = {
+                    "messages": item.get("messages") if isinstance(item.get("messages"), list) else [],
+                    "message_seq": int(item.get("message_seq", 0) or 0),
+                }
+        if "general" in stored_channels:
+            general = stored_channels.pop("general")
+            data["messages"] = general["messages"]
+            data["message_seq"] = general["message_seq"]
+        else:
+            data.setdefault("messages", [])
+            data.setdefault("message_seq", 0)
+        legacy_channels = data.get("channel_messages", {})
+        if not isinstance(legacy_channels, dict):
+            legacy_channels = {}
+        # Keep channels that may still be embedded by an older Mongo-backed
+        # build, then let the dedicated collection take precedence per channel.
+        merged_channels = dict(legacy_channels)
+        merged_channels.update(stored_channels)
+        data["channel_messages"] = merged_channels
+        return _normalize_database_data(data)
+    except LicenseDatabaseError:
+        raise
+    except Exception as exc:
+        raise LicenseDatabaseError(
+            f"MongoDB could not load the Surface database. The server did not fall back to an empty local database: {exc}"
+        ) from exc
+
+
+def _load():
+    """Load from MongoDB when configured, otherwise use the protected JSON store."""
+    return _load_mongo_database() if _mongodb_is_enabled() else _load_json_database()
+
+
+def _save_mongo_database(data):
+    """Persist account state and chat channels separately in MongoDB."""
+    if not isinstance(data, dict):
+        raise LicenseDatabaseError("refusing to save a non-object license database")
+    try:
+        state_data = copy.deepcopy(data)
+        general_messages = state_data.pop("messages", [])
+        general_sequence = state_data.pop("message_seq", 0)
+        channel_messages = state_data.pop("channel_messages", {})
+        if not isinstance(general_messages, list):
+            general_messages = []
+        if not isinstance(channel_messages, dict):
+            channel_messages = {}
+
+        now = datetime.now(timezone.utc)
+        _mongo_collection().update_one(
+            {"_id": "surface-license-state"},
+            {"$set": {"data": state_data, "updated_at": now},
+             "$inc": {"revision": 1}, "$setOnInsert": {"created_at": now}},
+            upsert=True,
+        )
+
+        chat_collection = _mongo_chat_collection()
+        channels_to_save = {
+            "general": {"messages": general_messages, "message_seq": int(general_sequence or 0)}
+        }
+        for channel_id, store in channel_messages.items():
+            if not isinstance(store, dict):
+                continue
+            channel_id = str(channel_id).strip()
+            if not channel_id or len(channel_id) > 40:
+                continue
+            messages = store.get("messages", [])
+            channels_to_save[channel_id] = {
+                "messages": messages if isinstance(messages, list) else [],
+                "message_seq": int(store.get("message_seq", 0) or 0),
+            }
+        for channel_id, store in channels_to_save.items():
+            chat_collection.update_one(
+                {"_id": channel_id},
+                {"$set": {"messages": store["messages"], "message_seq": store["message_seq"], "updated_at": now},
+                 "$setOnInsert": {"created_at": now}},
+                upsert=True,
+            )
+    except LicenseDatabaseError:
+        raise
+    except Exception as exc:
+        raise LicenseDatabaseError(
+            f"MongoDB could not save the Surface database. The change was not reported as saved: {exc}"
+        ) from exc
+
+
 def _timestamp(value):
     try:
         return float(value or 0)
@@ -207,7 +385,10 @@ def _is_online(device, now=None):
     return last_seen > 0 and max(0.0, now - last_seen) <= ONLINE_WINDOW_SECONDS
 
 def _save(data):
-    """Durably save JSON with an atomic replace and a last-known-good backup."""
+    """Persist all state to MongoDB or to the protected local JSON store."""
+    if _mongodb_is_enabled():
+        _save_mongo_database(data)
+        return
     if not isinstance(data, dict):
         raise LicenseDatabaseError("refusing to save a non-object license database")
     database_path = os.path.abspath(os.fspath(DB))
@@ -524,6 +705,48 @@ def admin_set_user_rank():
     return jsonify({"ok": True, "device_id": target_id, "rank": new_role,
                     "role": new_role, "subscription_status": target["subscription_status"],
                     "updated_at": now})
+
+
+@app.route("/rank/self.json", methods=["POST"])
+def set_own_rank():
+    """Allow any authenticated, unblocked device to choose its own Surface rank.
+
+    This is intentionally self-service: User, Admin, Co-dev, and Owner all have
+    the same ability to set the rank of their currently authenticated device.
+    It does not permit changing another device's rank.
+    """
+    did = str(request.headers.get("X-Device-ID", "")).strip()
+    token = str(request.headers.get("X-Chat-Token", "")).strip()
+    if not did or len(did) > 64 or not token:
+        return jsonify({"error": "A valid Surface device session is required."}), 401
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "A JSON object is required."}), 400
+    new_role = str(body.get("rank") or body.get("role") or "").strip().lower()
+    if new_role not in VALID_ROLES:
+        return jsonify({"error": "Choose User, Admin, Co-dev, or Owner."}), 400
+
+    with _DB_LOCK:
+        data = _load()
+        device = data.get("devices", {}).get(did)
+        if not isinstance(device, dict):
+            return jsonify({"error": "This device is not registered with Surface."}), 404
+        saved_token = str(device.get("chat_token", ""))
+        if not saved_token or not hmac.compare_digest(token.encode("utf-8"), saved_token.encode("utf-8")):
+            return jsonify({"error": "Invalid Surface session. Restart Surface and try again."}), 401
+        if device.get("blocked", False):
+            return jsonify({"error": "This device is blocked and cannot change its rank."}), 403
+        now = time.time()
+        device["role"] = new_role
+        device["rank"] = new_role
+        device["rank_updated_at"] = now
+        device["rank_updated_by"] = did
+        plan = str(device.get("subscription_plan") or device.get("plan") or UNASSIGNED_SUBSCRIPTION_PLAN).strip().lower()
+        device["subscription_status"] = "active" if plan in VALID_SUBSCRIPTION_PLANS or new_role in {"owner", "codev"} else "inactive"
+        _save(data)
+
+    return jsonify({"ok": True, "device_id": did, "rank": new_role, "role": new_role,
+                    "subscription_status": device["subscription_status"], "updated_at": now})
 
 
 # ── Shared community chat ────────────────────────────────────────────────────

@@ -110,8 +110,10 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
  .login h1{color:#5b5ef4;margin-bottom:20px}
  .err{color:#f87171;font-size:.85rem;margin-top:10px}
  .btn-login{background:#5b5ef4;color:#fff;border:none;padding:12px;border-radius:8px;width:100%;font-size:1rem;cursor:pointer;font-weight:600}
+ 
  .topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
- .topbar a{color:#7a7f9a;text-decoration:none;font-size:.9rem}
+ .topbar .actions a{color:#7a7f9a;text-decoration:none;font-size:.9rem;margin-left:20px;transition:color .15s}
+ .topbar .actions a:hover{color:#fff}
  
  .role{display:inline-block;padding:4px 10px;border-radius:20px;font-size:.75rem;font-weight:600;text-transform:uppercase}
  .role-owner{background:rgba(168,85,247,0.15);color:#c084fc;border:1px solid rgba(168,85,247,0.3)}
@@ -147,7 +149,10 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
   <div class="container">
     <div class="topbar">
       <h1>WebAnswer Dashboard</h1>
-      <a href="/admin">Log out</a>
+      <div class="actions">
+        <a href="/admin?p={{ password }}">↻ Refresh</a>
+        <a href="/admin">Log out</a>
+      </div>
     </div>
     
     <div class="stats">

@@ -1042,107 +1042,67 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
 <link rel="icon" type="image/png" href="/icon.png">
 <style>
  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
- *{box-sizing:border-box}
- body{font-family:'Inter',sans-serif;background:#07080d;color:#dde1f5;margin:0;padding:40px;display:flex;flex-direction:column;align-items:center;min-height:100vh}
+ body{font-family:'Inter',sans-serif;background:#07080d;color:#dde1f5;margin:0;padding:40px;display:flex;flex-direction:column;align-items:center}
  .container{width:100%;max-width:1100px}
  h1{font-size:1.5rem;color:#fff;margin:0 0 10px}
- .page-subtitle{font-size:.82rem;color:#7a7f9a;margin:0}
- .stats{display:flex;gap:20px;margin-bottom:22px;flex-wrap:wrap}
- .stat-card{background:#12141f;border:1px solid #1e2130;padding:15px 25px;border-radius:12px;min-width:145px}
+ .stats{display:flex;gap:20px;margin-bottom:30px}
+ .stat-card{background:#12141f;border:1px solid #1e2130;padding:15px 25px;border-radius:12px}
  .stat-card h2{font-size:1.8rem;margin:0;color:#5b5ef4}
  .stat-card p{font-size:.8rem;color:#7a7f9a;margin:5px 0 0;text-transform:uppercase;letter-spacing:.05em}
- .stat-refresh{margin-left:auto;display:flex;align-items:center;color:#7a7f9a;font-size:.85rem}
- .table-wrap{width:100%;overflow-x:auto;border-radius:12px}
- table{width:100%;min-width:1030px;border-collapse:collapse;font-size:.84rem;background:#12141f;border-radius:12px;overflow:hidden}
- th,td{text-align:left;padding:14px 13px;border-bottom:1px solid #1e2130;vertical-align:middle}
- th{color:#7a7f9a;font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;background:#0d0f18;white-space:nowrap}
- tbody tr:hover{background:#171a28}
- tbody tr:last-child td{border-bottom:0}
- td.mono{font-family:Consolas,monospace;color:#a0a5c0;font-size:.77rem}
- .device-title{font-weight:600;color:#f1f3fb}
- .device-sub{display:block;color:#7a7f9a;font-size:.7rem;margin-top:4px;max-width:170px;overflow-wrap:anywhere}
- .b{display:inline-block;padding:6px 14px;border-radius:6px;border:none;cursor:pointer;font-weight:600;font-size:.76rem;transition:opacity .2s;white-space:nowrap}
- .b:hover{opacity:.8}
- .block{background:rgba(239,68,68,.15);color:#f87171;border:1px solid rgba(239,68,68,.3)}
- .unblock{background:rgba(16,185,129,.15);color:#10b981;border:1px solid rgba(16,185,129,.3)}
- .rank-save{background:#5b5ef4;color:#fff;border:1px solid #6c64fa}
+ table{width:100%;border-collapse:collapse;font-size:.9rem;background:#12141f;border-radius:12px;overflow:hidden}
+ th,td{text-align:left;padding:14px 18px;border-bottom:1px solid #1e2130}
+ th{color:#7a7f9a;font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;background:#0d0f18}
+ td.mono{font-family:Consolas,monospace;color:#a0a5c0}
+ .b{display:inline-block;padding:6px 14px;border-radius:6px;border:none;cursor:pointer;font-weight:600;font-size:.8rem;transition:opacity .2s}
+ .b:hover{opacity:0.8}
+ .block{background:rgba(239,68,68,0.15);color:#f87171;border:1px solid rgba(239,68,68,0.3)}
+ .unblock{background:rgba(16,185,129,0.15);color:#10b981;border:1px solid rgba(16,185,129,0.3)}
+ 
+ /* Clean Text Status (No Dots) */
  .status-online{color:#10b981;font-weight:600}
  .status-offline{color:#ef4444;font-weight:600}
- .role{display:inline-block;padding:4px 10px;border-radius:20px;font-size:.7rem;font-weight:600;text-transform:uppercase;white-space:nowrap}
- .role-owner{background:rgba(168,85,247,.15);color:#c084fc;border:1px solid rgba(168,85,247,.3)}
- .role-codev{background:rgba(244,63,94,.15);color:#fb7185;border:1px solid rgba(244,63,94,.3)}
- .role-admin{background:rgba(245,158,11,.15);color:#fbbf24;border:1px solid rgba(245,158,11,.3)}
- .role-user{background:rgba(56,189,248,.15);color:#38bdf8;border:1px solid rgba(56,189,248,.3)}
- select.role-select,select.owner-select{background:#0d0f18;color:#fff;border:1px solid #1e2130;padding:7px 9px;border-radius:6px;font-size:.76rem;cursor:pointer}
- .rank-cell{min-width:176px}
- .rank-editor{display:flex;flex-direction:column;align-items:flex-start;gap:7px}
- .rank-form{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0}
- .rank-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:13px 16px;margin:0 0 15px;background:#12141f;border:1px solid #1e2130;border-radius:10px}
- .rank-tools label{font-size:.78rem;color:#a0a5c0;font-weight:600}
- .rank-hint{font-size:.78rem;line-height:1.5;color:#a0a5c0;background:#12141f;border:1px solid #1e2130;padding:12px 15px;border-radius:9px;margin:0 0 14px}
- .server-notice{background:#12141f;border:1px solid #1e2130;border-radius:10px;padding:16px;margin:0 0 18px}
- .server-notice h2{font-size:.95rem;color:#fff;margin:0 0 8px}
- .server-notice p{font-size:.78rem;color:#7a7f9a;margin:0 0 10px}
- .server-notice textarea{display:block;width:100%;min-height:76px;resize:vertical;background:#0d0f18;color:#dde1f5;border:1px solid #292d40;border-radius:7px;padding:10px;font:inherit;font-size:.84rem;margin:0 0 10px}
- .notice{padding:11px 14px;border-radius:8px;margin:0 0 16px;font-size:.82rem;background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.25);color:#6ee7b7}
- .notice.error{background:rgba(239,68,68,.1);border-color:rgba(239,68,68,.28);color:#fca5a5}
- .topbar{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:22px}
- .topbar .actions{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
- .topbar .actions a{color:#7a7f9a;text-decoration:none;font-size:.88rem;transition:color .15s}
- .topbar .actions a:hover{color:#fff}
- input[type=password]{background:#12141f;border:1.5px solid #1e2130;color:#dde1f5;border-radius:8px;padding:12px 16px;font-size:1rem;width:100%;margin-bottom:15px;outline:none}
- .login{background:#12141f;border:1px solid #1e2130;padding:40px;border-radius:16px;width:100%;max-width:360px;margin:10vh auto 0;text-align:center}
- .login h1{color:#5b5ef4;margin-bottom:8px}
- .login p{font-size:.82rem;color:#7a7f9a;margin:0 0 22px}
+ 
+ input[type=password]{background:#12141f;border:1.5px solid #1e2130;color:#dde1f5;border-radius:8px;padding:12px 16px;font-size:1rem;width:100%;margin-bottom:15px;box-sizing:border-box}
+ .login{background:#12141f;border:1px solid #1e2130;padding:40px;border-radius:16px;width:100%;max-width:360px;margin-top:10vh;text-align:center}
+ .login h1{color:#5b5ef4;margin-bottom:20px}
  .err{color:#f87171;font-size:.85rem;margin-top:10px}
  .btn-login{background:#5b5ef4;color:#fff;border:none;padding:12px;border-radius:8px;width:100%;font-size:1rem;cursor:pointer;font-weight:600}
- .footer-note{color:#65708a;font-size:.7rem;text-align:right;padding:12px 2px 0}
- @media(max-width:700px){body{padding:22px 12px}.topbar{align-items:flex-start;flex-direction:column}.stats{gap:10px}.stat-card{flex:1;min-width:125px;padding:13px 16px}.stat-refresh{margin-left:0;width:100%}.login{padding:28px 22px}}
+ 
+ .topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
+ .topbar .actions a{color:#7a7f9a;text-decoration:none;font-size:.9rem;margin-left:20px;transition:color .15s}
+ .topbar .actions a:hover{color:#fff}
+ 
+ .role{display:inline-block;padding:4px 10px;border-radius:20px;font-size:.75rem;font-weight:600;text-transform:uppercase}
+ .role-owner{background:rgba(168,85,247,0.15);color:#c084fc;border:1px solid rgba(168,85,247,0.3)}
+ .role-codev{background:rgba(244,63,94,0.15);color:#fb7185;border:1px solid rgba(244,63,94,0.3)}
+ .role-admin{background:rgba(245,158,11,0.15);color:#fbbf24;border:1px solid rgba(245,158,11,0.3)}
+ .role-user{background:rgba(56,189,248,0.15);color:#38bdf8;border:1px solid rgba(56,189,248,0.3)}
+ 
+ select.role-select{background:#0d0f18;color:#fff;border:1px solid #1e2130;padding:6px 10px;border-radius:6px;font-size:.8rem;cursor:pointer;margin-right:8px}
 </style>
 <script>
-  document.addEventListener('DOMContentLoaded', function() {
-    // Use the online Owner selected above when submitting any rank form.
-    document.addEventListener('submit', function(event) {
-      const form = event.target;
-      if (!form || !form.matches || !form.matches('.rank-form')) return;
-      const picker = document.getElementById('actingOwnerDevice');
-      const ownerField = form.querySelector('.owner-device-id-field');
-      if (ownerField) ownerField.value = picker ? picker.value : '';
-    }, true);
-
-    // Refresh the table without changing the current page layout.
-    setInterval(function() {
-      const currentPw = "{{ password }}";
-      fetch('/admin?p=' + encodeURIComponent(currentPw), {credentials:'same-origin'})
-        .then(response => response.text())
-        .then(html => {
-          const doc = new DOMParser().parseFromString(html, 'text/html');
-          const newRows = doc.querySelector('#deviceRows');
-          const currentRows = document.querySelector('#deviceRows');
-          if (newRows && currentRows) currentRows.innerHTML = newRows.innerHTML;
-          const newPicker = doc.querySelector('#actingOwnerDevice');
-          const currentPicker = document.querySelector('#actingOwnerDevice');
-          if (newPicker && currentPicker) {
-            const selected = currentPicker.value;
-            currentPicker.innerHTML = newPicker.innerHTML;
-            currentPicker.disabled = newPicker.disabled;
-            if (Array.from(currentPicker.options).some(o => o.value === selected)) currentPicker.value = selected;
-          }
-          const newNotice = doc.querySelector('#adminNotice');
-          const currentNotice = document.querySelector('#adminNotice');
-          if (newNotice && currentNotice) currentNotice.textContent = newNotice.textContent;
-        })
-        .catch(error => console.log('Auto-refresh error:', error));
-    }, 15000);
-  });
+  // Smooth auto-refresh every 15 seconds
+  setInterval(function() {
+    // Append the password so the server doesn't return the login page!
+    const currentPw = "{{ password }}";
+    const url = "/admin?p=" + encodeURIComponent(currentPw);
+    
+    fetch(url)
+      .then(r => r.text())
+      .then(html => {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const newTbody = doc.querySelector('tbody');
+        if (newTbody) document.querySelector('tbody').innerHTML = newTbody.innerHTML;
+      })
+      .catch(e => console.log("Auto-refresh error:", e));
+  }, 15000);
 </script>
 </head><body>
 {% if not authed %}
   <div class="login">
     <h1>Admin Login</h1>
-    <p>Sign in to manage registered Surface devices.</p>
     <form method="post">
-      <input type="password" name="p" placeholder="Enter password..." autofocus autocomplete="current-password">
+      <input type="password" name="p" placeholder="Enter password..." autofocus>
       <button class="btn-login" type="submit">Enter Dashboard</button>
     </form>
     {% if wrong %}<div class="err">Incorrect password.</div>{% endif %}
@@ -1150,94 +1110,74 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
 {% else %}
   <div class="container">
     <div class="topbar">
-      <div><h1>Surface Dashboard</h1><p class="page-subtitle">Manage devices, ranks and connection status.</p></div>
+      <h1>Surface Dashboard</h1>
       <div class="actions">
         <a href="/admin?p={{ password }}">↻ Refresh</a>
         <a href="/admin">Log out</a>
       </div>
     </div>
-
-    {% if notice %}<div id="adminNotice" class="notice {% if notice_kind == 'error' %}error{% endif %}" role="status">{{ notice }}</div>{% endif %}
-
+    
     <div class="stats">
-      <div class="stat-card"><h2>{{ devices|length }}</h2><p>Total Devices</p></div>
-      <div class="stat-card"><h2>{{ blocked }}</h2><p>Blocked Devices</p></div>
-      <div class="stat-card"><h2>{{ online_count }}</h2><p>Online Now</p></div>
-      <div class="stat-card stat-refresh"><span>Auto-refreshing every 15 seconds</span></div>
-    </div>
-
-    <section class="server-notice">
-      <h2>Server Notice</h2>
-      <p>Save a short message in the shared database. Refresh this page to verify it persists.</p>
-      <form method="post">
-        <input type="hidden" name="p" value="{{ password }}">
-        <textarea name="server_notice" maxlength="500" placeholder="Type a test notice...">{{ server_notice }}</textarea>
-        <button class="b rank-save" type="submit" name="action" value="save_notice">Save Notice</button>
-      </form>
-      {% if server_notice %}<p style="margin:10px 0 0;color:#6ee7b7">Currently saved: {{ server_notice }}</p>{% else %}<p style="margin:10px 0 0">No notice saved yet.</p>{% endif %}
-    </section>
-
-    {% if not owner_exists %}
-      <p class="rank-hint">No Owner is registered yet. Select an online, unblocked device and choose <strong>Owner</strong> to establish the first Owner. Future rank changes require an online Owner device.</p>
-    {% elif owner_devices %}
-      <div class="rank-tools">
-        <label for="actingOwnerDevice">Authorize rank changes as Owner</label>
-        <select id="actingOwnerDevice" class="owner-select">
-          {% for owner in owner_devices %}<option value="{{ owner.device_id }}">{{ owner.label }}</option>{% endfor %}
-        </select>
-        <span class="page-subtitle">Only an online, unblocked Owner can assign ranks.</span>
+      <div class="stat-card">
+        <h2>{{ devices|length }}</h2>
+        <p>Total Devices</p>
       </div>
-    {% else %}
-      <p class="rank-hint">An Owner exists, but no unblocked Owner device is currently online. Open Surface on an Owner device, wait for its check-in, then refresh this page.</p>
-    {% endif %}
-
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Username / Device</th><th>Device ID</th><th>IP Address</th><th>Platform</th><th>Version</th><th>Rank</th><th>Last Seen</th><th>Status</th><th>Actions</th></tr></thead>
-        <tbody id="deviceRows">
-        {% for d in devices %}
-          <tr>
-            <td><span class="device-title">{{ d.display_name or d.hostname or "Unknown" }}</span><span class="device-sub">{{ d.hostname or "" }}</span></td>
-            <td class="mono" title="{{ d.device_id }}">{{ d.device_id[:8] }}…</td>
-            <td class="mono" title="First IP: {{ d.first_ip or 'unknown' }}; changes: {{ d.ip_history|length }}">{{ d.ip or "—" }}</td>
-            <td>{{ d.platform or "—" }}</td>
-            <td>{{ d.version or "—" }}</td>
-            <td class="rank-cell">
-              <div class="rank-editor">
-                <span class="role role-{{ d.role }}">{{ d.rank or d.role }}</span>
-                <form method="post" class="rank-form">
-                  <input type="hidden" name="did" value="{{ d.device_id }}">
-                  <input type="hidden" name="p" value="{{ password }}">
-                  <input type="hidden" name="owner_device_id" value="" class="owner-device-id-field">
-                  <select class="role-select" name="new_role" aria-label="Set rank for {{ d.display_name or d.hostname or 'device' }}">
-                    {% if owner_exists %}
-                      <option value="user" {% if d.role == 'user' %}selected{% endif %}>User</option>
-                      <option value="admin" {% if d.role == 'admin' %}selected{% endif %}>Admin</option>
-                      <option value="codev" {% if d.role == 'codev' %}selected{% endif %}>Co-dev</option>
-                      <option value="owner" {% if d.role == 'owner' %}selected{% endif %}>Owner</option>
-                    {% else %}
-                      <option value="owner">Owner (first setup)</option>
-                    {% endif %}
-                  </select>
-                  <button class="b rank-save" name="action" value="set_role" {% if owner_exists and not owner_devices %}disabled title="An online Owner device is required"{% endif %}>{% if owner_exists %}Save{% else %}Set First Owner{% endif %}</button>
-                </form>
-              </div>
-            </td>
-            <td>{{ d.last_seen_str }}</td>
-            <td>{% if d.blocked %}<span class="status-offline">Blocked</span>{% elif d.status == 'online' %}<span class="status-online">Online</span>{% else %}<span class="status-offline">Offline</span>{% endif %}</td>
-            <td>
-              <form method="post" style="margin:0">
-                <input type="hidden" name="did" value="{{ d.device_id }}">
-                <input type="hidden" name="p" value="{{ password }}">
-                {% if d.blocked %}<button class="b unblock" name="action" value="unblock">Unblock</button>{% else %}<button class="b block" name="action" value="block">Block</button>{% endif %}
-              </form>
-            </td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
+      <div class="stat-card">
+        <h2>{{ blocked }}</h2>
+        <p>Blocked Users</p>
+      </div>
+      <div class="stat-card" style="margin-left:auto; display:flex; align-items:center;">
+        <span style="color:#7a7f9a; font-size:0.9rem;">Auto-refreshing every 15s</span>
+      </div>
     </div>
-    <div class="footer-note">IP history retained up to {{ ip_history_limit }} distinct addresses per device.</div>
+
+    <table>
+      <thead><tr><th>Username / Device</th><th>Device ID</th><th>Platform</th><th>Version</th><th>Rank</th><th>Last seen</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody>
+      {% for d in devices %}
+        <tr>
+          <td><strong>{{ d.display_name or d.hostname or "Unknown" }}</strong></td>
+          <td class="mono">{{ d.device_id[:8] }}…</td>
+          <td>{{ d.platform or "—" }}</td>
+          <td>{{ d.version }}</td>
+          <td><span class="role role-{{ d.role }}">{{ d.rank or d.role }}</span></td>
+          <td>{{ d.last_seen_str }}</td>
+          <td>
+            {% if d.blocked %}
+              <span class="status-offline">Blocked</span>
+            {% elif d.status == 'online' %}
+              <span class="status-online">Online</span>
+            {% else %}
+              <span class="status-offline">Offline</span>
+            {% endif %}
+          </td>
+          <td style="display:flex; gap:10px; align-items:center;">
+            <form method="post" style="margin:0; display:flex; gap:8px;">
+              <input type="hidden" name="did" value="{{ d.device_id }}">
+              <input type="hidden" name="p" value="{{ password }}">
+              <select name="new_role" class="role-select">
+                <option value="user" {% if d.role == 'user' %}selected{% endif %}>User</option>
+                <option value="admin" {% if d.role == 'admin' %}selected{% endif %}>Admin</option>
+                <option value="codev" {% if d.role == 'codev' %}selected{% endif %}>Co-dev</option>
+                <option value="owner" {% if d.role == 'owner' %}selected{% endif %}>Owner</option>
+              </select>
+              <button class="b unblock" name="action" value="set_role" style="background:#12141f;border:1px solid #1e2130;color:#fff;">Update</button>
+            </form>
+
+            <form method="post" style="margin:0">
+              <input type="hidden" name="did" value="{{ d.device_id }}">
+              <input type="hidden" name="p" value="{{ password }}">
+              {% if d.blocked %}
+                <button class="b unblock" name="action" value="unblock">Unblock</button>
+              {% else %}
+                <button class="b block" name="action" value="block">Block</button>
+              {% endif %}
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
   </div>
 {% endif %}
 </body></html>"""

@@ -1080,6 +1080,10 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
  .rank-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:13px 16px;margin:0 0 15px;background:#12141f;border:1px solid #1e2130;border-radius:10px}
  .rank-tools label{font-size:.78rem;color:#a0a5c0;font-weight:600}
  .rank-hint{font-size:.78rem;line-height:1.5;color:#a0a5c0;background:#12141f;border:1px solid #1e2130;padding:12px 15px;border-radius:9px;margin:0 0 14px}
+ .server-notice{background:#12141f;border:1px solid #1e2130;border-radius:10px;padding:16px;margin:0 0 18px}
+ .server-notice h2{font-size:.95rem;color:#fff;margin:0 0 8px}
+ .server-notice p{font-size:.78rem;color:#7a7f9a;margin:0 0 10px}
+ .server-notice textarea{display:block;width:100%;min-height:76px;resize:vertical;background:#0d0f18;color:#dde1f5;border:1px solid #292d40;border-radius:7px;padding:10px;font:inherit;font-size:.84rem;margin:0 0 10px}
  .notice{padding:11px 14px;border-radius:8px;margin:0 0 16px;font-size:.82rem;background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.25);color:#6ee7b7}
  .notice.error{background:rgba(239,68,68,.1);border-color:rgba(239,68,68,.28);color:#fca5a5}
  .topbar{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:22px}
@@ -1161,6 +1165,17 @@ ADMIN_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
       <div class="stat-card"><h2>{{ online_count }}</h2><p>Online Now</p></div>
       <div class="stat-card stat-refresh"><span>Auto-refreshing every 15 seconds</span></div>
     </div>
+
+    <section class="server-notice">
+      <h2>Server Notice</h2>
+      <p>Save a short message in the shared database. Refresh this page to verify it persists.</p>
+      <form method="post">
+        <input type="hidden" name="p" value="{{ password }}">
+        <textarea name="server_notice" maxlength="500" placeholder="Type a test notice...">{{ server_notice }}</textarea>
+        <button class="b rank-save" type="submit" name="action" value="save_notice">Save Notice</button>
+      </form>
+      {% if server_notice %}<p style="margin:10px 0 0;color:#6ee7b7">Currently saved: {{ server_notice }}</p>{% else %}<p style="margin:10px 0 0">No notice saved yet.</p>{% endif %}
+    </section>
 
     {% if not owner_exists %}
       <p class="rank-hint">No Owner is registered yet. Select an online, unblocked device and choose <strong>Owner</strong> to establish the first Owner. Future rank changes require an online Owner device.</p>
@@ -1321,7 +1336,13 @@ def admin():
             canonical_id = _resolve_device_key(devices, raw_did) if raw_did else None
             target = devices.get(canonical_id) if canonical_id else None
 
-            if action == "set_role":
+            if action == "save_notice":
+                server_notice = str(request.form.get("server_notice", "")).strip()[:500]
+                data["server_notice"] = server_notice
+                data["server_notice_updated_at"] = time.time()
+                _save(data)
+                notice = "Server notice saved to the shared database."
+            elif action == "set_role":
                 new_role = str(request.form.get("new_role", "")).strip().lower()
                 if new_role not in VALID_ROLES:
                     notice = "Choose User, Admin, Co-dev or Owner."
@@ -1428,6 +1449,7 @@ def admin():
                                   online_count=online_count, offline_count=offline_count,
                                   owner_exists=owner_exists, owner_devices=owner_devices,
                                   ip_history_limit=IP_HISTORY_LIMIT,
+                                  server_notice=str(data.get("server_notice") or "")[:500],
                                   password=pw if authed else "", notice=notice,
                                   notice_kind=notice_kind)
 
